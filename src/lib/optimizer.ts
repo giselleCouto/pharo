@@ -97,54 +97,95 @@ export interface ParametrosCenario {
   ocMax: number;
   maxPortosCenario: number;
   prioridadeTC: boolean;
+  /** Semente para embaralhar a ordem das demandas e da frota (busca do custo mínimo). */
+  semente?: number;
 }
 
-/** Atendimento mínimo aceito pelo Otimizador de Custo (% da demanda). */
-const COBERTURA_MINIMA_CUSTO_PCT = 80;
+/** Gerador pseudoaleatório determinístico (mulberry32): mesma semente, mesmo plano. */
+function geradorAleatorio(semente: number): () => number {
+  let a = semente >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function embaralhar<T>(lista: T[], aleatorio: () => number): T[] {
+  const out = [...lista];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(aleatorio() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+/** Partidas aleatórias da busca de custo mínimo, além da grade de 48 combinações. */
+const PARTIDAS_ALEATORIAS_CUSTO = 400;
 
 /**
- * Otimizador de Custo: roda a heurística com cada combinação de ocupação mínima e
- * máxima, limite de portos por viagem e prioridade TC/spot, e fica com a de menor
- * custo por unidade entregue (m³ ou TEU) entre as que atendem pelo menos 80% da
- * demanda. Pode deixar parte da demanda de fora quando entregá-la sai caro.
+ * Otimizador de Custo: menor custo total atendendo TODA a demanda.
+ * Roda a heurística com as 48 combinações de ocupação mínima e máxima, limite de
+ * portos por viagem e prioridade TC/spot, e com 400 partidas que embaralham a ordem
+ * das demandas e da frota (semente fixa: o resultado se repete). Fica com o plano
+ * mais barato entre os que atendem 100% da demanda. Se nenhum atender tudo, fica com
+ * o mais barato entre os de maior cobertura.
  */
 function buscarCustoMinimo(
   config: ConfiguracaoOtimizacao,
   onProgress?: (pct: number, msg: string) => void
 ): CenarioOtimizacao {
   const inicio = Date.now();
+  const ocMins = [50, 60, 70, 80];
+  const ocMaxs = [95, 100];
+  const maxPortos = [0, 2, 3];
   const grade: ParametrosCenario[] = [];
-  for (const ocMin of [50, 60, 70, 80])
-    for (const ocMax of [95, 100])
-      for (const maxPortosCenario of [0, 2, 3])
+  for (const ocMin of ocMins)
+    for (const ocMax of ocMaxs)
+      for (const maxPortosCenario of maxPortos)
         for (const prioridadeTC of [true, false])
           grade.push({ ocMin, ocMax, maxPortosCenario, prioridadeTC });
+  const sorteio = geradorAleatorio(20261208);
+  const escolher = <T,>(op: T[]): T => op[Math.floor(sorteio() * op.length)];
+  for (let k = 1; k <= PARTIDAS_ALEATORIAS_CUSTO; k++) {
+    grade.push({
+      ocMin: escolher(ocMins),
+      ocMax: escolher(ocMaxs),
+      maxPortosCenario: escolher(maxPortos),
+      prioridadeTC: sorteio() < 0.5,
+      semente: k,
+    });
+  }
 
-  const candidatos = grade.map((params, i) => {
-    onProgress?.(
-      10 + Math.round((80 * i) / grade.length),
-      `Testando combinação ${i + 1} de ${grade.length}...`
-    );
-    return executarOtimizacao(config, 'CUSTO_MINIMO', undefined, params);
+  const base = executarOtimizacao(config, 'BASE');
+
+  let melhorTotal: CenarioOtimizacao | null = null;
+  const parciais: CenarioOtimizacao[] = [];
+  grade.forEach((params, i) => {
+    if (i % 25 === 0) {
+      onProgress?.(
+        10 + Math.round((80 * i) / grade.length),
+        `Buscando o menor custo com 100% da demanda (${i} de ${grade.length} planos)...`
+      );
+    }
+    const c = executarOtimizacao(config, 'CUSTO_MINIMO', undefined, params);
+    if (c.status !== 'CONCLUIDO' || c.metricas.total_viagens === 0) return;
+    if (c.metricas.demanda_atendida_pct >= 99.95) {
+      if (!melhorTotal || c.metricas.custo_total_usd < melhorTotal.metricas.custo_total_usd) {
+        melhorTotal = c;
+      }
+    } else if (!melhorTotal) {
+      parciais.push(c);
+    }
   });
-  const validos = candidatos.filter(
-    (c) => c.status === 'CONCLUIDO' && c.metricas.total_viagens > 0
-  );
-  const aceitos = validos.filter(
-    (c) => c.metricas.demanda_atendida_pct >= COBERTURA_MINIMA_CUSTO_PCT
-  );
-  const escolhido =
-    aceitos.length > 0
-      ? aceitos.reduce((melhor, c) => {
-          const dc = c.metricas.custo_medio_por_cbm_usd - melhor.metricas.custo_medio_por_cbm_usd;
-          if (Math.abs(dc) > 1e-9) return dc < 0 ? c : melhor;
-          // empate no custo unitário: maior atendimento
-          return c.metricas.demanda_atendida_pct > melhor.metricas.demanda_atendida_pct ? c : melhor;
-        })
-      : escolherCenarioRecomendado(candidatos);
+  const escolhido: CenarioOtimizacao =
+    melhorTotal ?? (parciais.length > 0 ? escolherCenarioRecomendado([...parciais, base]) : base);
   onProgress?.(100, 'Otimização concluída!');
   return {
     ...escolhido,
+    tipo: 'CUSTO_MINIMO',
     metricas: { ...escolhido.metricas, tempo_execucao_ms: Date.now() - inicio },
   };
 }
@@ -176,7 +217,7 @@ export function executarOtimizacao(
     CUSTO_MINIMO: {
       label: 'Otimizador de Custo',
       descricao:
-        'Menor custo por m³ entregue entre 48 combinações de ocupação, portos por viagem e prioridade TC/spot; pode deixar parte da demanda (até 20%) quando entregá-la sai caro',
+        'Menor custo total atendendo 100% da demanda: busca entre 448 planos (ocupação, portos por viagem, prioridade TC/spot e ordem de atendimento)',
     },
   };
 
@@ -203,11 +244,13 @@ export function executarOtimizacao(
 
     onProgress?.(25, 'Analisando demandas e portos...');
 
-    const demandasOrdenadas = ordenarDemandasEstrategicas(demandas).sort((a, b) => {
+    const aleatorio = p.semente != null ? geradorAleatorio(p.semente) : null;
+    const ordemPadrao = ordenarDemandasEstrategicas(demandas).sort((a, b) => {
       const faixaA = prioridadeFaixaTemporal(a, premissas.inicio_periodo, premissas);
       const faixaB = prioridadeFaixaTemporal(b, premissas.inicio_periodo, premissas);
       return faixaA - faixaB;
     });
+    const demandasOrdenadas = aleatorio ? embaralhar(ordemPadrao, aleatorio) : ordemPadrao;
     const ultimaEntregaPorto: Record<string, string> = {};
 
     onProgress?.(40, 'Construindo plano de viagens...');
@@ -220,9 +263,10 @@ export function executarOtimizacao(
     for (const d of demandas) qtdeRestante[d.id] = quantidadeDemanda(d);
     let idViagem = 1;
 
-    const filaNavio = p.prioridadeTC
+    const filaPadrao = p.prioridadeTC
       ? [...naviosTC, ...naviosSPOT]
       : [...naviosSPOT, ...naviosTC];
+    const filaNavio = aleatorio ? embaralhar(filaPadrao, aleatorio) : filaPadrao;
 
     const disponibilidadeNavios: Record<string, string> = {};
     for (const nav of naviosAtivos) {
