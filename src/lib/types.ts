@@ -186,8 +186,13 @@ export interface Navio {
   // ── Fator de carga por centímetro de calado ─────────────────────
   /** Toneladas por centímetro de imersão (TPC), granel. */
   tpc_t_cm?: number;
-  /** TEU por centímetro de calado, contêiner (ex.: ~4 reefers/cm em Itajaí). */
+  /** TEU por centímetro de calado, contêiner. */
   teu_por_cm?: number;
+  /**
+   * Contêineres (unidades, não TEU) por centímetro de calado — ex.: ~4 contêineres
+   * refrigerados por cm em Itajaí (Centronave). Um reefer costuma ser de 40 pés = 2 TEU.
+   */
+  conteineres_por_cm?: number;
 }
 
 /** Previsão de maré / profundidade por porto e janela (DHN, NOAA, harmônica). */

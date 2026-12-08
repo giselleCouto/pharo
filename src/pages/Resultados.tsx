@@ -3,7 +3,7 @@ import { useOtimizadorStore } from '@/hooks/useOtimizador';
 import { TipoCenario, CenarioOtimizacao, Viagem, Navio, RestricaoAutoridade, TrechoAcesso } from '@/lib/types';
 import { TideCalendar } from '@/components/TideCalendar';
 import { PORTOS_MARE, preverMareHarmonico, calcularJanelasNavegacao } from '@/lib/tideEngine';
-import { cargaRecuperavelPorJanela, fatorCargaNavio, formatarCarga, type FatorCarga } from '@/lib/cargaRecuperavel';
+import { cargaRecuperavelPorJanela, fatorCargaNavio, formatarCarga, ROTULO_FATOR, type FatorCarga } from '@/lib/cargaRecuperavel';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -690,7 +690,7 @@ function MaresResultados({
   viagens: { navio_id: string; data_partida: string; paradas: { porto_id: string; data_chegada: string }[] }[];
   configuracao: {
     portos: { id: string; nome: string; codigo: string; calado_max_metros: number; trechos?: TrechoAcesso[] }[];
-    navios: Pick<Navio, 'id' | 'nome' | 'calado_carregado_metros' | 'tpc_t_cm' | 'teu_por_cm' | 'unidade_carga'>[];
+    navios: Pick<Navio, 'id' | 'nome' | 'calado_carregado_metros' | 'tpc_t_cm' | 'teu_por_cm' | 'conteineres_por_cm' | 'unidade_carga'>[];
     premissas: { porto_origem_id?: string; inicio_periodo?: string; margem_seguranca_mare_m?: number; margem_meteorologica_m?: number };
     restricoes_autoridade?: RestricaoAutoridade[];
   };
@@ -868,7 +868,7 @@ function TabelaCargaRecuperavel({
         <CardDescription>
           Quantos centímetros cada janela dá a mais que o pior dia da mesma semana (seg–dom), com a folga
           {acesso ? ' da autoridade' : ' de segurança'} já descontada
-          {fator ? `, convertidos pelo fator do navio (${fator.valor} ${fator.unidade === 'TEU' ? 'TEU' : 't'}/cm).` : '. Cadastre TPC ou TEU por cm no navio para ver a carga.'}
+          {fator ? `, convertidos pelo fator do navio (${fator.valor} ${ROTULO_FATOR[fator.unidade]}).` : '. Cadastre TPC, TEU ou contêineres por cm no navio para ver a carga.'}
           {' '}Só maré astronômica: sem vento nem lama fluida.
         </CardDescription>
       </CardHeader>

@@ -3,7 +3,7 @@ import { useOtimizadorStore } from '@/hooks/useOtimizador';
 import { Porto, Navio, Demanda, MatrizDistancia, ProdutoEntrega, RestricaoAutoridade } from '@/lib/types';
 import { TideCalendar } from '@/components/TideCalendar';
 import { RestricoesAutoridadeEditor } from '@/components/RestricoesAutoridadeEditor';
-import type { FatorCarga } from '@/lib/cargaRecuperavel';
+import { fatorCargaNavio, ROTULO_FATOR, type FatorCarga } from '@/lib/cargaRecuperavel';
 import { PORTOS_MARE } from '@/lib/tideEngine';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -181,12 +181,18 @@ function NavioRow({ navio, onChange, onRemove }: {
             className="h-8 text-sm mt-1 font-mono" />
         </div>
         <div>
-          <Label className="text-xs text-muted-foreground" title="Contêineres por centímetro de calado">TEU por cm</Label>
+          <Label className="text-xs text-muted-foreground" title="TEU por centímetro de calado">TEU por cm</Label>
           <Input type="number" step="0.5" min="0" value={navio.teu_por_cm ?? ''} placeholder="—"
             onChange={(e) => onChange({ ...navio, teu_por_cm: parseFloat(e.target.value) || undefined })}
             className="h-8 text-sm mt-1 font-mono" />
         </div>
-        <div className="col-span-3 flex items-end pb-1.5 text-[11px] text-muted-foreground">
+        <div>
+          <Label className="text-xs text-muted-foreground" title="Contêineres (unidades, não TEU) por centímetro de calado; ex.: reefers de 40 pés">Contêineres por cm</Label>
+          <Input type="number" step="0.5" min="0" value={navio.conteineres_por_cm ?? ''} placeholder="—"
+            onChange={(e) => onChange({ ...navio, conteineres_por_cm: parseFloat(e.target.value) || undefined })}
+            className="h-8 text-sm mt-1 font-mono" />
+        </div>
+        <div className="col-span-2 flex items-end pb-1.5 text-[11px] text-muted-foreground">
           Fator de carga por cm de calado: converte os centímetros que cada janela de maré dá a mais em carga recuperável.
         </div>
       </div>
@@ -447,9 +453,7 @@ function MaresTab({ config }: { config: { portos: Porto[]; navios: Navio[]; rest
 
   // Fator de carga: o do primeiro navio ativo que tiver um; editável aqui
   const fatorNavio = useMemo(() => {
-    const n = config.navios.find(x => x.ativo && (x.teu_por_cm || x.tpc_t_cm));
-    if (!n) return undefined;
-    return n.teu_por_cm ? { valor: n.teu_por_cm, unidade: 'TEU' as const } : { valor: n.tpc_t_cm!, unidade: 't' as const };
+    return fatorCargaNavio(config.navios.find(x => x.ativo && fatorCargaNavio(x)));
   }, [config.navios]);
   const [fatorEdit, setFatorEdit] = useState<FatorCarga | null>(null);
   const fator: FatorCarga | undefined = fatorEdit ?? fatorNavio;
@@ -501,24 +505,25 @@ function MaresTab({ config }: { config: { portos: Porto[]; navios: Navio[]; rest
                 className="mt-1 h-9 font-mono"
               />
             </div>
-            <div className="w-48">
+            <div className="w-56">
               <Label className="text-xs text-muted-foreground">Carga por cm de calado</Label>
               <div className="flex gap-1 mt-1">
                 <Input type="number" step="0.5" min="0" placeholder="—"
                   value={fator?.valor ?? ''}
                   onChange={e => {
                     const v = parseFloat(e.target.value);
-                    setFatorEdit(v > 0 ? { valor: v, unidade: fator?.unidade ?? 'TEU' } : null);
+                    setFatorEdit(v > 0 ? { valor: v, unidade: fator?.unidade ?? 'conteiner' } : null);
                   }}
                   className="h-9 font-mono"
                 />
                 <select
-                  value={fator?.unidade ?? 'TEU'}
-                  onChange={e => setFatorEdit({ valor: fator?.valor ?? 1, unidade: e.target.value as 'TEU' | 't' })}
+                  value={fator?.unidade ?? 'conteiner'}
+                  onChange={e => setFatorEdit({ valor: fator?.valor ?? 1, unidade: e.target.value as FatorCarga['unidade'] })}
                   className="h-9 text-xs rounded-md border border-input bg-background px-1.5"
                 >
-                  <option value="TEU">TEU/cm</option>
-                  <option value="t">t/cm</option>
+                  <option value="conteiner">{ROTULO_FATOR.conteiner}</option>
+                  <option value="TEU">{ROTULO_FATOR.TEU}</option>
+                  <option value="t">{ROTULO_FATOR.t}</option>
                 </select>
               </div>
             </div>

@@ -204,10 +204,10 @@ console.log('6. Carga recuperável por janela');
   const calado = +(semana.calado_min_m - 0.05).toFixed(2);
   const pts = preverMareHarmonico(ITJ, new Date('2026-12-14T03:00:00Z'), 7, 30); // seg 14/12 a dom 20/12
   const js = calcularJanelasNavegacao(ITJ, calado, pts, 0.5, 0.5, acessoItj);
-  const r = cargaRecuperavelPorJanela(ITJ, js, acessoItj, 0.5, 0.5, { valor: 4, unidade: 'TEU' });
+  const r = cargaRecuperavelPorJanela(ITJ, js, acessoItj, 0.5, 0.5, { valor: 4, unidade: 'conteiner' });
   ok(r.length >= 7 && r.length === js.length && r.every((x) => x.cm_a_mais >= 0), `navio de ${calado} m: ${r.length} janelas, todas com cm ≥ 0`);
   ok(r.some((x) => x.cm_a_mais <= 1), 'a janela do pior dia recupera ~0 cm');
-  ok(r.every((x) => x.carga_a_mais === x.cm_a_mais * 4), 'carga = cm × 4 TEU/cm');
+  ok(r.every((x) => x.carga_a_mais === x.cm_a_mais * 4), 'carga = cm × 4 contêineres refrigerados/cm (unidades, não TEU)');
   ok(Math.max(...r.map((x) => x.cm_a_mais)) === Math.round(semana.diferenca_cm),
     `melhor janela = diferença da semana (${semana.diferenca_cm} cm)`);
 }

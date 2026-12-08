@@ -10,7 +10,8 @@
  *
  *  Semana = segunda a domingo (hora de Brasília). Numa janela, os centímetros
  *  recuperáveis são quanto o calado da janela passa do calado do PIOR dia da
- *  mesma semana; multiplicados pelo fator do navio (TPC em t/cm, ou TEU/cm)
+ *  mesma semana; multiplicados pelo fator do navio (TPC em t/cm, TEU/cm ou
+ *  contêineres/cm — unidades, não TEU)
  *  dão a carga a mais que a janela permite embarcar.
  *
  *  Só maré astronômica: sem vento, sem lama fluida, sem decisão da praticagem.
@@ -123,12 +124,20 @@ export function variacaoSemanal(diarios: DiaCalado[], campo: 'calado_max_m' | 'a
 /** Fator de carga do navio por centímetro de calado. */
 export interface FatorCarga {
   valor: number;
-  unidade: 't' | 'TEU';
+  /** 't' = toneladas (TPC); 'TEU'; 'conteiner' = contêineres (unidades, ex.: reefers de 40 pés). */
+  unidade: 't' | 'TEU' | 'conteiner';
 }
 
-/** TEU/cm para navio de contêiner, senão TPC (t/cm). Sem fator: undefined. */
-export function fatorCargaNavio(navio?: Pick<Navio, 'tpc_t_cm' | 'teu_por_cm' | 'unidade_carga'>): FatorCarga | undefined {
+export const ROTULO_FATOR: Record<FatorCarga['unidade'], string> = {
+  t: 't/cm',
+  TEU: 'TEU/cm',
+  conteiner: 'contêineres/cm',
+};
+
+/** Contêineres/cm, TEU/cm (navio de contêiner) ou TPC (t/cm). Sem fator: undefined. */
+export function fatorCargaNavio(navio?: Pick<Navio, 'tpc_t_cm' | 'teu_por_cm' | 'conteineres_por_cm' | 'unidade_carga'>): FatorCarga | undefined {
   if (!navio) return undefined;
+  if (navio.conteineres_por_cm) return { valor: navio.conteineres_por_cm, unidade: 'conteiner' };
   if (navio.teu_por_cm && (navio.unidade_carga === 'TEU' || !navio.tpc_t_cm)) return { valor: navio.teu_por_cm, unidade: 'TEU' };
   if (navio.tpc_t_cm) return { valor: navio.tpc_t_cm, unidade: 't' };
   return undefined;
@@ -136,9 +145,10 @@ export function fatorCargaNavio(navio?: Pick<Navio, 'tpc_t_cm' | 'teu_por_cm' | 
 
 export function formatarCarga(qtd: number, fator: FatorCarga): string {
   const n = Math.round(qtd);
-  return fator.unidade === 'TEU'
-    ? `${n.toLocaleString('pt-BR')} TEU`
-    : `${n.toLocaleString('pt-BR')} t`;
+  const txt = n.toLocaleString('pt-BR');
+  if (fator.unidade === 'TEU') return `${txt} TEU`;
+  if (fator.unidade === 'conteiner') return `${txt} ${n === 1 ? 'contêiner' : 'contêineres'}`;
+  return `${txt} t`;
 }
 
 export interface JanelaComCarga {
@@ -147,7 +157,7 @@ export interface JanelaComCarga {
   pior_calado_semana_m: number;
   pior_dia_semana: string;
   cm_a_mais: number;           // calado da janela − pior dia da semana (cm, ≥ 0)
-  carga_a_mais?: number;       // cm_a_mais × fator (t ou TEU)
+  carga_a_mais?: number;       // cm_a_mais × fator (t, TEU ou contêineres)
 }
 
 /**

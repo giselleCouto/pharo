@@ -51,5 +51,8 @@ export const PORTO_ITAJAI: Porto = {
   trechos: TRECHOS_ITAJAI,
 };
 
-/** Fator de carga citado pelo Centronave: ~4 contêineres refrigerados por cm (ilustrativo). */
-export const TEU_POR_CM_ITAJAI = 4;
+/**
+ * Fator de carga citado pelo Centronave: ~4 contêineres refrigerados por cm (ilustrativo).
+ * São contêineres (unidades), não TEU: um reefer costuma ser de 40 pés = 2 TEU.
+ */
+export const CONTEINERES_REEFER_POR_CM_ITAJAI = 4;
