@@ -201,6 +201,8 @@ export interface Premissas {
   /** 0 = sem limite */
   max_portos_por_viagem: number;
   intervalo_minimo_dias: number;
+  /** Antecedência máxima de uma entrega em relação à data pedida, no Otimizador de Custo (dias; padrão 7). */
+  antecedencia_maxima_dias?: number;
   viagens_mes_tc: number;
   bunker_preco_usd_mt: number; // preço bunker por tonelada métrica
   taxa_cambio_usd_brl: number;
@@ -255,6 +257,10 @@ export interface ParadaViagem {
   volume_entregue_teu?: number;
   peso_entregue_t?: number;
   teu_reefer?: number;
+  /** Data pedida mais cedo entre as cargas desta parada (YYYY-MM-DD). */
+  data_necessidade?: string;
+  /** Dias entre a data pedida e a chegada (0 = chegou até o dia pedido). */
+  atraso_dias?: number;
 }
 
 export interface DetalhesCustoViagem {
@@ -315,6 +321,11 @@ export interface MetricasCenario {
   volume_total_entregue_teu?: number;
   volume_total_demandado_teu?: number;
   teu_reefer_total?: number;
+  // ── Prazo ───────────────────────────────────────────────────────
+  /** Paradas que chegam depois da data pedida. */
+  entregas_atrasadas?: number;
+  /** Maior atraso de uma parada em relação à data pedida (dias). */
+  atraso_maximo_dias?: number;
 }
 
 export interface CenarioOtimizacao {
