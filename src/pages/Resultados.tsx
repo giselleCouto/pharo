@@ -163,9 +163,26 @@ function CardCenario({ cenario, selecionado, onSelect, recomendado }: {
           <div className="text-muted-foreground">Ocupação Média</div>
           <div className="font-mono font-bold">{formatarPct(cenario.metricas.ocupacao_media_pct)}</div>
         </div>
+        {cenario.metricas.entregas_atrasadas != null && (
+          <div className="col-span-2">
+            <div className="text-muted-foreground">Prazo das entregas</div>
+            <div className={cn('font-mono font-bold', cenario.metricas.entregas_atrasadas === 0 ? 'text-success' : 'text-warning')}>
+              {textoPrazo(cenario)}
+            </div>
+          </div>
+        )}
       </div>
     </button>
   );
+}
+
+/** Resumo do prazo: "todas no prazo" ou "N fora do prazo (até X d)". */
+function textoPrazo(c: CenarioOtimizacao): string {
+  const n = c.metricas.entregas_atrasadas;
+  if (n == null) return '—';
+  if (n === 0) return 'todas no prazo';
+  const max = c.metricas.atraso_maximo_dias ?? 0;
+  return `${n} fora do prazo (até ${max} ${max === 1 ? 'dia' : 'dias'})`;
 }
 
 // ─── Tabela de Viagens ─────────────────────────────────────────
@@ -231,6 +248,14 @@ function TabelaViagens({ viagens }: { viagens: Viagem[] }) {
                           <div className="text-muted-foreground">
                             {formatarData(parada.data_chegada)} → {formatarData(parada.data_saida)} ({parada.dias_operacao}d op.)
                           </div>
+                          {parada.data_necessidade && (
+                            <div className={cn('mt-0.5', (parada.atraso_dias ?? 0) > 0 ? 'text-warning' : 'text-success')}>
+                              Pedido para {formatarData(parada.data_necessidade)} ·{' '}
+                              {(parada.atraso_dias ?? 0) > 0
+                                ? `${parada.atraso_dias} ${parada.atraso_dias === 1 ? 'dia' : 'dias'} de atraso`
+                                : 'no prazo'}
+                            </div>
+                          )}
                           <div className="flex items-center gap-2 mt-0.5">
                             <span className="text-success font-mono">{parada.volume_entregue_cbm.toLocaleString('pt-BR')} CBM</span>
                             {parada.produtos.map((p, pi) => (
@@ -597,6 +622,7 @@ export default function ResultadosPage() {
                         { label: 'Custo Total', key: (c: CenarioOtimizacao) => formatarUsd(c.metricas.custo_total_usd) },
                         { label: 'Demanda (%)', key: (c: CenarioOtimizacao) => formatarPct(c.metricas.demanda_atendida_pct) },
                         { label: 'Viagens', key: (c: CenarioOtimizacao) => c.metricas.total_viagens.toString() },
+                        { label: 'Entregas fora do prazo', key: (c: CenarioOtimizacao) => c.metricas.entregas_atrasadas == null ? '—' : c.metricas.entregas_atrasadas === 0 ? 'nenhuma' : `${c.metricas.entregas_atrasadas} (até ${c.metricas.atraso_maximo_dias} d)` },
                         { label: 'Ocupação', key: (c: CenarioOtimizacao) => formatarPct(c.metricas.ocupacao_media_pct) },
                         { label: 'Custo/CBM', key: (c: CenarioOtimizacao) => formatarUsdUnitario(c.metricas.custo_medio_por_cbm_usd) },
                         { label: 'Vol. Entregue', key: (c: CenarioOtimizacao) => formatarCbm(c.metricas.volume_total_entregue_cbm) },

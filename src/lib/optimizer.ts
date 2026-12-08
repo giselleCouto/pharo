@@ -10,6 +10,7 @@ import {
   MatrizDistancia,
   ProdutoEntrega,
   Demanda,
+  Navio,
 } from './types';
 import {
   ordenarDemandasEstrategicas,
@@ -43,19 +44,36 @@ import {
 // FUNÇÕES AUXILIARES
 // ═══════════════════════════════════════════════════════════════
 
-/** Adiciona dias a uma string de data (aceita YYYY-MM-DD ou YYYY-MM-DDTHH:mm) */
+const DIA_MS = 86_400_000;
+
+/*
+ * Datas e horas do plano são horário local do porto (Brasília), sem fuso na string:
+ * "2026-12-09T08:00" é 08:00 em Brasília. As contas usam UTC como relógio neutro
+ * para não depender do fuso da máquina (antes, a chegada saía 3 h deslocada).
+ */
+
+/** Adiciona dias a uma data (aceita YYYY-MM-DD ou YYYY-MM-DDTHH:mm; devolve YYYY-MM-DD) */
 function addDias(dateStr: string, dias: number): string {
-  const d = new Date(dateStr);
-  d.setDate(d.getDate() + Math.round(dias));
-  return d.toISOString().slice(0, 10);
+  const t = Date.parse(dateStr.slice(0, 10) + 'T12:00:00Z') + Math.round(dias) * DIA_MS;
+  return new Date(t).toISOString().slice(0, 10);
 }
 
-/** Adiciona horas a um datetime ISO */
+/** Adiciona horas a um horário local (YYYY-MM-DD → 08:00; devolve YYYY-MM-DDTHH:mm) */
 function addHoras(dateStr: string, horas: number): string {
-  const d = new Date(dateStr.length === 10 ? dateStr + 'T08:00' : dateStr);
-  d.setTime(d.getTime() + horas * 3600000);
-  // retorna YYYY-MM-DDTHH:mm
-  return d.toISOString().slice(0, 16);
+  const base = dateStr.length === 10 ? dateStr + 'T08:00' : dateStr.slice(0, 16);
+  const t = Date.parse(base + ':00Z') + horas * 3_600_000;
+  return new Date(t).toISOString().slice(0, 16);
+}
+
+/** Dias entre a data pedida e a chegada (0 se chegou até o dia pedido). */
+function diasAtraso(chegada: string, dataNecessidade: string): number {
+  if (!dataNecessidade) return 0;
+  const dias = Math.round(
+    (Date.parse(chegada.slice(0, 10) + 'T12:00:00Z') -
+      Date.parse(dataNecessidade.slice(0, 10) + 'T12:00:00Z')) /
+      DIA_MS
+  );
+  return Math.max(0, dias);
 }
 
 /** Calcula horas de trânsito a partir de dias (arredonda para múltiplo de 0.5h) */
@@ -99,6 +117,33 @@ export interface ParametrosCenario {
   prioridadeTC: boolean;
   /** Semente para embaralhar a ordem das demandas e da frota (busca do custo mínimo). */
   semente?: number;
+  /**
+   * Planeja pela data de necessidade: cada viagem parte na data que entrega a carga
+   * até o dia pedido e no máximo `antecedencia_maxima_dias` antes dele.
+   */
+  prazo?: boolean;
+  /** Busca exata (enumeração com corte por limite) do plano mais barato no prazo. */
+  exato?: boolean;
+}
+
+/** Antecedência máxima padrão de uma entrega em relação à data pedida (dias). */
+export const ANTECEDENCIA_MAXIMA_PADRAO_DIAS = 7;
+
+/** Variação aleatória (± dias) da urgência das demandas nas partidas da busca de custo. */
+const RUIDO_URGENCIA_DIAS = 3;
+
+/**
+ * Ordena planos: maior atendimento (tolerância de 0,05 ponto), depois menor atraso
+ * máximo, depois menor custo total.
+ */
+function compararPlanos(a: CenarioOtimizacao, b: CenarioOtimizacao): number {
+  const da = a.metricas.demanda_atendida_pct;
+  const db = b.metricas.demanda_atendida_pct;
+  if (Math.abs(da - db) > 0.05) return db - da;
+  const aa = a.metricas.atraso_maximo_dias ?? 0;
+  const ab = b.metricas.atraso_maximo_dias ?? 0;
+  if (aa !== ab) return aa - ab;
+  return a.metricas.custo_total_usd - b.metricas.custo_total_usd;
 }
 
 /** Gerador pseudoaleatório determinístico (mulberry32): mesma semente, mesmo plano. */
@@ -126,12 +171,11 @@ function embaralhar<T>(lista: T[], aleatorio: () => number): T[] {
 const PARTIDAS_ALEATORIAS_CUSTO = 400;
 
 /**
- * Otimizador de Custo: menor custo total atendendo TODA a demanda.
- * Roda a heurística com as 48 combinações de ocupação mínima e máxima, limite de
- * portos por viagem e prioridade TC/spot, e com 400 partidas que embaralham a ordem
- * das demandas e da frota (semente fixa: o resultado se repete). Fica com o plano
- * mais barato entre os que atendem 100% da demanda. Se nenhum atender tudo, fica com
- * o mais barato entre os de maior cobertura.
+ * Otimizador de Custo: menor custo total atendendo TODA a demanda, sem atrasar
+ * entregas. Planeja pela data de necessidade (modo prazo) com as 48 combinações de
+ * ocupação, portos por viagem e prioridade TC/spot e com 400 partidas que variam a
+ * ordem das demandas e da frota (semente fixa: o resultado se repete). Fica com o
+ * plano de maior atendimento; entre eles, o de menor atraso; entre eles, o mais barato.
  */
 function buscarCustoMinimo(
   config: ConfiguracaoOtimizacao,
@@ -146,7 +190,7 @@ function buscarCustoMinimo(
     for (const ocMax of ocMaxs)
       for (const maxPortosCenario of maxPortos)
         for (const prioridadeTC of [true, false])
-          grade.push({ ocMin, ocMax, maxPortosCenario, prioridadeTC });
+          grade.push({ ocMin, ocMax, maxPortosCenario, prioridadeTC, prazo: true });
   const sorteio = geradorAleatorio(20261208);
   const escolher = <T,>(op: T[]): T => op[Math.floor(sorteio() * op.length)];
   for (let k = 1; k <= PARTIDAS_ALEATORIAS_CUSTO; k++) {
@@ -156,39 +200,40 @@ function buscarCustoMinimo(
       maxPortosCenario: escolher(maxPortos),
       prioridadeTC: sorteio() < 0.5,
       semente: k,
+      prazo: true,
     });
   }
 
-  const base = executarOtimizacao(config, 'BASE');
-
-  let melhorTotal: CenarioOtimizacao | null = null;
-  const parciais: CenarioOtimizacao[] = [];
+  // A busca exata vem primeiro; o plano Base entra como reserva, caso nenhum plano
+  // no prazo atenda tudo.
+  grade.unshift({ ocMin: 0, ocMax: 100, maxPortosCenario: 0, prioridadeTC: true, prazo: true, exato: true });
+  let melhor: CenarioOtimizacao = executarOtimizacao(config, 'BASE');
   grade.forEach((params, i) => {
     if (i % 25 === 0) {
       onProgress?.(
         10 + Math.round((80 * i) / grade.length),
-        `Buscando o menor custo com 100% da demanda (${i} de ${grade.length} planos)...`
+        `Buscando o menor custo com 100% da demanda no prazo (${i} de ${grade.length} planos)...`
       );
     }
     const c = executarOtimizacao(config, 'CUSTO_MINIMO', undefined, params);
     if (c.status !== 'CONCLUIDO' || c.metricas.total_viagens === 0) return;
-    if (c.metricas.demanda_atendida_pct >= 99.95) {
-      if (!melhorTotal || c.metricas.custo_total_usd < melhorTotal.metricas.custo_total_usd) {
-        melhorTotal = c;
-      }
-    } else if (!melhorTotal) {
-      parciais.push(c);
+    if (melhor.status !== 'CONCLUIDO' || melhor.metricas.total_viagens === 0 || compararPlanos(c, melhor) < 0) {
+      melhor = c;
     }
   });
-  const escolhido: CenarioOtimizacao =
-    melhorTotal ?? (parciais.length > 0 ? escolherCenarioRecomendado([...parciais, base]) : base);
+  const escolhido = melhor;
   onProgress?.(100, 'Otimização concluída!');
   return {
     ...escolhido,
     tipo: 'CUSTO_MINIMO',
+    label: 'Otimizador de Custo',
+    descricao: DESCRICAO_CUSTO_MINIMO,
     metricas: { ...escolhido.metricas, tempo_execucao_ms: Date.now() - inicio },
   };
 }
+
+const DESCRICAO_CUSTO_MINIMO =
+  'Menor custo total atendendo 100% da demanda até a data pedida (no máximo 7 dias antes): busca entre 448 planos de ocupação, portos por viagem, prioridade TC/spot e ordem de atendimento';
 
 export function executarOtimizacao(
   config: ConfiguracaoOtimizacao,
@@ -216,8 +261,7 @@ export function executarOtimizacao(
     },
     CUSTO_MINIMO: {
       label: 'Otimizador de Custo',
-      descricao:
-        'Menor custo total atendendo 100% da demanda: busca entre 448 planos (ocupação, portos por viagem, prioridade TC/spot e ordem de atendimento)',
+      descricao: DESCRICAO_CUSTO_MINIMO,
     },
   };
 
@@ -261,7 +305,6 @@ export function executarOtimizacao(
     // continua pendente pelo restante, em vez de ser dada como atendida.
     const qtdeRestante: Record<string, number> = {};
     for (const d of demandas) qtdeRestante[d.id] = quantidadeDemanda(d);
-    let idViagem = 1;
 
     const filaPadrao = p.prioridadeTC
       ? [...naviosTC, ...naviosSPOT]
@@ -275,12 +318,499 @@ export function executarOtimizacao(
 
     let demandasRestantes = demandasOrdenadas.filter((d) => !demandasAtendidas.has(d.id));
 
+    /**
+     * Monta a viagem: horários de cada parada, calado na chegada, prazo e custos.
+     * Devolve null quando o calado na chegada não comporta o navio carregado.
+     */
+    const montarViagem = (
+      navio: Navio,
+      dataPartida: string,
+      portosViagem: string[],
+      demandasViagem: Demanda[],
+      volumeAcumulado: number,
+      pesoAcumulado: number,
+      teuReeferAcumulado: number
+    ): { viagem: Viagem; dataRetorno: string } | null => {
+      const unidade = unidadeNavio(navio);
+      const capNavio = capacidadeNavio(navio);
+      const ocupacaoPct = capNavio > 0 ? (volumeAcumulado / capNavio) * 100 : 0;
+
+      // Constrói paradas com datas/horas detalhadas
+      const paradas: ParadaViagem[] = [];
+      // Hora de partida padrão: 08:00
+      let datetimeAtual = dataPartida + 'T08:00';
+      let distTotal = 0;
+      let custoPortuarioTotal = 0;
+      let custoBunkerTotal = 0;
+      let custoDemurrageTotal = 0;
+      const vel = navio.velocidade_referencia;
+      let portoAnterior = premissas.porto_origem_id;
+
+      for (let i = 0; i < portosViagem.length; i++) {
+        const portoId = portosViagem[i];
+        const portoInfo = portos.find((pt) => pt.id === portoId)!;
+        const rota = obterDistancia(portoAnterior, portoId, matriz_distancias);
+
+        distTotal += rota.distancia_nm;
+        const horasTransito = diasParaHoras(rota.dias_transito);
+        const dataChegada = addHoras(datetimeAtual, horasTransito);
+
+        const caladoNaChegada = resolverCaladoPlanejamento(
+          portoInfo,
+          navio.calado_carregado_metros,
+          dataChegada,
+          premissas,
+          previsoes_mare
+        );
+
+        const demandasPorto = demandasViagem.filter(
+          (d) => d.porto_destino_id === portoId
+        );
+        // demandasPorto já estão fracionadas (volume/teu/peso escalados)
+        const volPortoCbm = demandasPorto.reduce((s, d) => s + d.volume_cbm, 0);
+        const volPortoTeu = unidade === 'TEU'
+          ? demandasPorto.reduce((s, d) => s + quantidadeDemanda(d), 0)
+          : 0;
+        const pesoPorto = demandasPorto.reduce((s, d) => s + pesoDemanda(d), 0);
+        const teuReeferPorto = demandasPorto.reduce((s, d) => s + teuReeferDemanda(d), 0);
+
+        // Produtos detalhados (já escalados pelo fracionamento)
+        const produtosDetalhados: ProdutoEntrega[] = [];
+        const nomeProdutos: string[] = [];
+        for (const dem of demandasPorto) {
+          if (dem.produtos && dem.produtos.length > 0) {
+            for (const prod of dem.produtos) {
+              produtosDetalhados.push({ ...prod });
+              if (!nomeProdutos.includes(prod.nome)) nomeProdutos.push(prod.nome);
+            }
+          } else {
+            // fallback: produto legado
+            if (!nomeProdutos.includes(dem.produto)) nomeProdutos.push(dem.produto);
+          }
+        }
+
+        // Prazo: a data pedida mais cedo entre as cargas desta parada e o maior atraso
+        const prazosPorto = demandasPorto.map((d) => d.data_necessidade).filter(Boolean).sort();
+        const dataNecessidadePorto = prazosPorto[0];
+        const atrasoPorto = demandasPorto.reduce(
+          (m, d) => Math.max(m, diasAtraso(dataChegada, d.data_necessidade)),
+          0
+        );
+
+        const diasOp = portoInfo.dias_operacao;
+        const horasOp = diasOp * 24;
+        const dataSaida = addHoras(dataChegada, horasOp);
+
+        const perfil = navio.perfil_consumo;
+        custoBunkerTotal += calcularCustoBunker(
+          rota.dias_transito,
+          perfil.consumo_carregado_mt_dia,
+          premissas.bunker_preco_usd_mt,
+          vel,
+          'transito'
+        );
+        custoBunkerTotal += calcularCustoBunker(
+          diasOp,
+          perfil.consumo_descarga_mt_dia,
+          premissas.bunker_preco_usd_mt,
+          vel,
+          'descarga'
+        );
+        custoDemurrageTotal += calcularDemurrageSpot(navio, diasOp);
+        custoPortuarioTotal += portoInfo.despesas_portuarias_usd;
+
+        paradas.push({
+          porto_id: portoId,
+          porto_nome: portoInfo.nome,
+          ordem: i + 1,
+          volume_entregue_cbm: volPortoCbm,
+          produtos: nomeProdutos,
+          produtos_detalhados: produtosDetalhados,
+          dias_operacao: diasOp,
+          data_chegada: dataChegada,
+          data_saida: dataSaida,
+          despesas_portuarias_usd: portoInfo.despesas_portuarias_usd,
+          calado_limite_efetivo_m: caladoNaChegada.calado_efetivo_m,
+          restricao_mare_aplicada: caladoNaChegada.fonte === 'mare' || caladoNaChegada.fonte === 'aproximada',
+          fonte_calado: caladoNaChegada.fonte,
+          volume_entregue_teu: unidade === 'TEU' ? volPortoTeu : undefined,
+          peso_entregue_t: pesoPorto > 0 ? +pesoPorto.toFixed(2) : undefined,
+          teu_reefer: teuReeferPorto > 0 ? +teuReeferPorto.toFixed(2) : undefined,
+          data_necessidade: dataNecessidadePorto,
+          atraso_dias: atrasoPorto,
+        });
+
+        datetimeAtual = dataSaida;
+        portoAnterior = portoId;
+      }
+
+      // Retorno ao porto base
+      const rotaRetorno = obterDistancia(
+        portoAnterior, premissas.porto_origem_id, matriz_distancias
+      );
+      distTotal += rotaRetorno.distancia_nm;
+      const horasRetorno = diasParaHoras(rotaRetorno.dias_transito);
+      const dataRetorno = addHoras(datetimeAtual, horasRetorno);
+
+      custoBunkerTotal += calcularCustoBunker(
+        rotaRetorno.dias_transito,
+        navio.perfil_consumo.consumo_vazio_mt_dia,
+        premissas.bunker_preco_usd_mt,
+        vel,
+        'vazio'
+      );
+
+      const caladoIncompativel = paradas.some(
+        (pa) =>
+          pa.calado_limite_efetivo_m != null &&
+          navio.calado_carregado_metros > pa.calado_limite_efetivo_m
+      );
+      if (caladoIncompativel) return null;
+
+      const tsPartida = Date.parse(dataPartida + 'T08:00:00Z');
+      const tsRetorno = Date.parse(dataRetorno + ':00Z');
+      const duracaoDias = Math.max(
+        1, Math.round((tsRetorno - tsPartida) / (1000 * 60 * 60 * 24))
+      );
+
+      const custoTCDiario = calcularCustoNavio(navio, duracaoDias);
+      const custoReeferTotal = calcularCustoReefer(
+        teuReeferAcumulado,
+        duracaoDias,
+        premissas.custo_energia_reefer_usd_dia_teu ?? 0,
+        navio.consumo_reefer_mt_dia_por_teu ?? 0,
+        premissas.bunker_preco_usd_mt
+      );
+      const custoTotal =
+        custoTCDiario + custoBunkerTotal + custoPortuarioTotal + custoDemurrageTotal + custoReeferTotal;
+      const custoPorUnidade = volumeAcumulado > 0 ? custoTotal / volumeAcumulado : 0;
+      const volTotalCbm = demandasViagem.reduce((s, d) => s + d.volume_cbm, 0);
+
+      const custos: DetalhesCustoViagem = {
+        custo_tc_diario_usd: custoTCDiario,
+        custo_bunker_usd: custoBunkerTotal,
+        custo_demurrage_usd: custoDemurrageTotal,
+        despesas_portuarias_usd: custoPortuarioTotal,
+        custo_total_usd: custoTotal,
+        custo_total_brl: custoTotal * premissas.taxa_cambio_usd_brl,
+        custo_por_cbm_usd: custoPorUnidade,
+        custo_reefer_usd: custoReeferTotal > 0 ? custoReeferTotal : undefined,
+        custo_por_unidade_usd: custoPorUnidade,
+      };
+
+      const viagem: Viagem = {
+        id: `V${String(viagens.length + 1).padStart(3, '0')}`,
+        navio_id: navio.id,
+        navio_nome: navio.nome,
+        tipo_navio: navio.tipo,
+        data_partida: dataPartida + 'T08:00',
+        data_retorno: dataRetorno,
+        duracao_dias: duracaoDias,
+        paradas,
+        volume_total_cbm: unidade === 'TEU' ? volTotalCbm : volumeAcumulado,
+        capacidade_navio_cbm: navio.capacidade_cbm,
+        ocupacao_pct: ocupacaoPct,
+        distancia_total_nm: distTotal,
+        custos,
+        unidade_carga: unidade,
+        volume_total_teu: unidade === 'TEU' ? volumeAcumulado : undefined,
+        capacidade_navio_teu: unidade === 'TEU' ? capNavio : undefined,
+        peso_total_t: pesoAcumulado > 0 ? +pesoAcumulado.toFixed(2) : undefined,
+        teu_reefer_total: teuReeferAcumulado > 0 ? +teuReeferAcumulado.toFixed(2) : undefined,
+      };
+
+      return { viagem, dataRetorno };
+    };
+
+    /** Registra a viagem aceita: saldo das demandas, última entrega por porto e navio. */
+    const registrarViagem = (
+      r: { viagem: Viagem; dataRetorno: string },
+      navio: Navio,
+      demandasViagem: Demanda[]
+    ) => {
+      viagens.push(r.viagem);
+      for (const pa of r.viagem.paradas) ultimaEntregaPorto[pa.porto_id] = pa.data_saida.slice(0, 10);
+      for (const dem of demandasViagem) {
+        const saldo = (qtdeRestante[dem.id] ?? 0) - quantidadeDemanda(dem);
+        qtdeRestante[dem.id] = saldo;
+        // tolerância de meia unidade (m³ ou TEU) para o arredondamento do fracionamento
+        if (saldo < 0.5) demandasAtendidas.add(dem.id);
+      }
+      disponibilidadeNavios[navio.id] = addDias(r.dataRetorno, premissas.intervalo_minimo_dias);
+      demandasRestantes = demandasOrdenadas.filter((d) => !demandasAtendidas.has(d.id));
+    };
+
+    /** Horas entre a partida (08:00) e a chegada em cada porto da sequência. */
+    const horasAteChegada = (seq: string[]): Record<string, number> => {
+      const off: Record<string, number> = {};
+      let t = 0;
+      let anterior = premissas.porto_origem_id;
+      for (const pid of seq) {
+        t += diasParaHoras(obterDistancia(anterior, pid, matriz_distancias).dias_transito);
+        off[pid] = t;
+        t += (portos.find((pt) => pt.id === pid)?.dias_operacao ?? 0) * 24;
+        anterior = pid;
+      }
+      return off;
+    };
+
+    if (p.exato) {
+      planejarExato();
+    } else if (p.prazo) {
+      planejarNoPrazo();
+    } else {
+      planejarPorDisponibilidade();
+    }
+
+    /**
+     * Busca exata do plano mais barato com todas as entregas na janela
+     * [data pedida − antecedência, data pedida]. Gera as viagens possíveis (navio,
+     * conjunto de até 4 cargas compatíveis, até 3 portos, melhor ordem de portos) com
+     * a janela de partida de cada uma, e escolhe por busca em profundidade com corte
+     * por limite inferior o conjunto que cobre todas as cargas com o menor custo,
+     * respeitando a agenda de cada navio. Cargas maiores que o maior navio são
+     * divididas. Sem solução (ou instância grande demais), não gera viagens e o
+     * Otimizador de Custo fica com a heurística.
+     */
+    function planejarExato() {
+      if (demandas.some((d) => d.janela_min_dias != null || d.janela_max_dias != null)) return;
+      const antecedencia = premissas.antecedencia_maxima_dias ?? ANTECEDENCIA_MAXIMA_PADRAO_DIAS;
+      const diaDe = (iso: string) => Math.round(Date.parse(iso.slice(0, 10) + 'T00:00:00Z') / DIA_MS);
+      const isoDe = (dia: number) => new Date(dia * DIA_MS).toISOString().slice(0, 10);
+      const diaIni = diaDe(premissas.inicio_periodo);
+      const diaFim = diaDe(premissas.fim_periodo);
+
+      type Item = { dem: Demanda; qtde: number; porto: string; dl: number };
+      const itens: Item[] = [];
+      for (const d of demandas) {
+        const total = quantidadeDemanda(d);
+        if (total <= 0 || !d.data_necessidade) continue;
+        const caps = naviosAtivos.filter((nv) => unidadeCompativel(nv, d)).map((nv) => capacidadeNavio(nv));
+        const capMaior = caps.length > 0 ? Math.max(...caps) : 0;
+        if (capMaior <= 0) return; // carga sem navio: não há plano completo
+        let resto = total;
+        while (resto > 1e-6) {
+          const q = Math.min(resto, capMaior);
+          itens.push({
+            dem: q < total - 1e-9 ? fracionarDemanda(d, q) : d,
+            qtde: q,
+            porto: d.porto_destino_id,
+            dl: diaDe(d.data_necessidade),
+          });
+          resto -= q;
+        }
+      }
+      const n = itens.length;
+      if (n === 0 || n > 60) return;
+      const maxItensViagem = n <= 12 ? 4 : n <= 24 ? 3 : 2;
+      const limPortos = Math.min(3, limitePortos(configMaxPortosPremissa, 0));
+      const SPREAD_MAX = antecedencia + 12; // cargas com prazos muito distantes não dividem viagem
+
+      type Cand = {
+        navio: Navio;
+        itens: number[];
+        seq: string[];
+        L: number;
+        U: number;
+        ocupa: number;
+        custo: number;
+      };
+      const cands: Cand[] = [];
+
+      const permutacoes = (lista: string[]): string[][] => {
+        if (lista.length <= 1) return [lista];
+        const out: string[][] = [];
+        lista.forEach((x, i) => {
+          for (const resto of permutacoes([...lista.slice(0, i), ...lista.slice(i + 1)])) out.push([x, ...resto]);
+        });
+        return out;
+      };
+
+      const avaliar = (idxs: number[]) => {
+        const dems = idxs.map((i) => itens[i].dem);
+        if (!produtosCompativeis(dems)) return;
+        const portosDistintos = [...new Set(idxs.map((i) => itens[i].porto))];
+        if (portosDistintos.length > limPortos) return;
+        const volume = idxs.reduce((acc, i) => acc + itens[i].qtde, 0);
+        const peso = dems.reduce((acc, d) => acc + pesoDemanda(d), 0);
+        const reefer = dems.reduce((acc, d) => acc + teuReeferDemanda(d), 0);
+        for (const navio of naviosAtivos) {
+          if (dems.some((d) => !unidadeCompativel(navio, d))) continue;
+          if (volume > capacidadeNavio(navio) + 1e-6) continue;
+          if (peso > (navio.capacidade_peso_t ?? Infinity) + 1e-6) continue;
+          if (reefer > (navio.slots_reefer ?? Infinity) + 1e-6) continue;
+          const elegivel = idxs.every((i) => {
+            const pinfo = portos.find((pt) => pt.id === itens[i].porto);
+            return !!pinfo && navioElegivelParaPorto(navio, pinfo, `${isoDe(itens[i].dl)}T12:00`, premissas, previsoes_mare);
+          });
+          if (!elegivel) continue;
+          let melhor: Cand | null = null;
+          for (const seq of permutacoes(portosDistintos)) {
+            const off = horasAteChegada(seq);
+            let L = diaIni;
+            let U = diaFim;
+            for (const i of idxs) {
+              const fl = Math.floor((8 + off[itens[i].porto]) / 24);
+              L = Math.max(L, itens[i].dl - antecedencia - fl);
+              U = Math.min(U, itens[i].dl - fl);
+            }
+            if (L > U) continue;
+            // custo e duração (o calado na chegada pode barrar uma data: tenta as seguintes)
+            for (let P = L; P <= Math.min(U, L + 3); P++) {
+              const r = montarViagem(navio, isoDe(P), seq, dems, volume, peso, reefer);
+              if (!r) continue;
+              const c: Cand = {
+                navio,
+                itens: idxs,
+                seq,
+                L: P,
+                U,
+                ocupa: diaDe(r.dataRetorno) - P + premissas.intervalo_minimo_dias,
+                custo: r.viagem.custos.custo_total_usd,
+              };
+              if (!melhor || c.custo < melhor.custo - 1e-6 || (Math.abs(c.custo - melhor.custo) < 1e-6 && c.U - c.L > melhor.U - melhor.L)) {
+                melhor = c;
+              }
+              break;
+            }
+          }
+          if (melhor) cands.push(melhor);
+        }
+      };
+
+      const ordemPrazo = itens.map((_, i) => i).sort((a, b) => itens[a].dl - itens[b].dl);
+      const combinar = (inicio: number, atual: number[]) => {
+        if (atual.length > 0) avaliar(atual);
+        if (atual.length >= maxItensViagem) return;
+        for (let k = inicio; k < ordemPrazo.length; k++) {
+          const i = ordemPrazo[k];
+          if (atual.length > 0 && itens[i].dl - itens[atual[0]].dl > SPREAD_MAX) break;
+          combinar(k + 1, [...atual, i]);
+        }
+      };
+      combinar(0, []);
+
+      // Candidatos por carga, do menor custo por unidade ao maior; limite inferior por carga
+      const porItem: number[][] = itens.map((): number[] => []);
+      const minParte: number[] = itens.map(() => Infinity);
+      cands.forEach((c, ci) => {
+        const vol = c.itens.reduce((acc, i) => acc + itens[i].qtde, 0);
+        for (const i of c.itens) {
+          porItem[i].push(ci);
+          minParte[i] = Math.min(minParte[i], (c.custo * itens[i].qtde) / vol);
+        }
+      });
+      if (minParte.some((v) => !Number.isFinite(v))) return; // alguma carga não chega no prazo
+      const custoUnit = cands.map((c) => c.custo / c.itens.reduce((acc, i) => acc + itens[i].qtde, 0));
+      for (const lista of porItem) lista.sort((a, b) => custoUnit[a] - custoUnit[b]);
+
+      // Agenda de um navio: tenta encaixar as viagens por início mais cedo e por prazo
+      const programar = (lista: Cand[]): Map<Cand, number> | null => {
+        const criterios = [
+          (a: Cand, b: Cand) => a.L - b.L || a.U - b.U,
+          (a: Cand, b: Cand) => a.U - b.U || a.L - b.L,
+        ];
+        for (const criterio of criterios) {
+          const ordenadas = [...lista].sort(criterio);
+          const partidas = new Map<Cand, number>();
+          let livre = diaIni;
+          let ok = true;
+          for (const c of ordenadas) {
+            const P = Math.max(c.L, livre);
+            if (P > c.U) {
+              ok = false;
+              break;
+            }
+            partidas.set(c, P);
+            livre = P + c.ocupa;
+          }
+          if (ok) return partidas;
+        }
+        return null;
+      };
+
+      const coberto = itens.map(() => false);
+      const porNavio = new Map<string, Cand[]>();
+      const escolhidos: Cand[] = [];
+      let melhorCusto = Infinity;
+      let melhorSol: { c: Cand; P: number }[] | null = null;
+      let nos = 0;
+      const LIMITE_NOS = 300_000;
+      const t0 = Date.now();
+      const LIMITE_MS = 2_500;
+      let parar = false;
+
+      const buscar = (custo: number, lbRestante: number) => {
+        if (parar) return;
+        if (++nos > LIMITE_NOS || (nos % 1000 === 0 && Date.now() - t0 > LIMITE_MS)) {
+          parar = true;
+          return;
+        }
+        const alvo = ordemPrazo.find((i) => !coberto[i]);
+        if (alvo === undefined) {
+          if (custo < melhorCusto - 1e-6) {
+            const sol: { c: Cand; P: number }[] = [];
+            for (const lista of porNavio.values()) {
+              const ag = programar(lista);
+              if (!ag) return;
+              for (const [c, P] of ag) sol.push({ c, P });
+            }
+            melhorCusto = custo;
+            melhorSol = sol;
+          }
+          return;
+        }
+        for (const ci of porItem[alvo]) {
+          const c = cands[ci];
+          if (c.itens.some((i) => coberto[i])) continue;
+          const lb = lbRestante - c.itens.reduce((acc, i) => acc + minParte[i], 0);
+          if (custo + c.custo + lb >= melhorCusto - 1e-6) continue;
+          const anterior = porNavio.get(c.navio.id) ?? [];
+          const lista = [...anterior, c];
+          if (!programar(lista)) continue;
+          for (const i of c.itens) coberto[i] = true;
+          porNavio.set(c.navio.id, lista);
+          escolhidos.push(c);
+          buscar(custo + c.custo, lb);
+          escolhidos.pop();
+          porNavio.set(c.navio.id, anterior);
+          for (const i of c.itens) coberto[i] = false;
+          if (parar) return;
+        }
+      };
+      buscar(0, minParte.reduce((acc, v) => acc + v, 0));
+
+      const solucao = melhorSol as { c: Cand; P: number }[] | null;
+      if (!solucao) return;
+      // Materializa em ordem de partida; se o calado barrar alguma, descarta a solução
+      solucao.sort((a, b) => a.P - b.P);
+      const montadas: { r: { viagem: Viagem; dataRetorno: string }; navio: Navio; dems: Demanda[] }[] = [];
+      for (const { c, P } of solucao) {
+        const dems = c.itens.map((i) => itens[i].dem);
+        const volume = c.itens.reduce((acc, i) => acc + itens[i].qtde, 0);
+        const peso = dems.reduce((acc, d) => acc + pesoDemanda(d), 0);
+        const reefer = dems.reduce((acc, d) => acc + teuReeferDemanda(d), 0);
+        const r = montarViagem(c.navio, isoDe(P), c.seq, dems, volume, peso, reefer);
+        if (!r) return;
+        montadas.push({ r, navio: c.navio, dems });
+      }
+      for (const m of montadas) {
+        m.r.viagem.id = `V${String(viagens.length + 1).padStart(3, '0')}`;
+        registrarViagem(m.r, m.navio, m.dems);
+      }
+      onProgress?.(80, `Plano no prazo encontrado (${viagens.length} viagens)`);
+    }
+
+    /**
+     * Heurística original: o navio livre mais cedo parte assim que fica disponível e
+     * leva as demandas na ordem estratégica.
+     */
+    function planejarPorDisponibilidade() {
     let iteracoes = 0;
     const MAX_ITER = 200;
 
     while (demandasRestantes.length > 0 && iteracoes < MAX_ITER) {
       iteracoes++;
-
       // Seleciona navio disponível com menor data de disponibilidade
       const navioDisp = filaNavio
         .filter((nav) => disponibilidadeNavios[nav.id] <= premissas.fim_periodo)
@@ -386,206 +916,237 @@ export function executarOtimizacao(
         continue;
       }
 
-      // Constrói paradas com datas/horas detalhadas
-      const paradas: ParadaViagem[] = [];
-      // Hora de partida padrão: 08:00
-      let datetimeAtual = dataAtual + 'T08:00';
-      let distTotal = 0;
-      let custoPortuarioTotal = 0;
-      let custoBunkerTotal = 0;
-      let custoDemurrageTotal = 0;
-      const vel = navioDisp.velocidade_referencia;
-      let portoAnterior = premissas.porto_origem_id;
-
-      for (let i = 0; i < portosViagem.length; i++) {
-        const portoId = portosViagem[i];
-        const portoInfo = portos.find((pt) => pt.id === portoId)!;
-        const rota = obterDistancia(portoAnterior, portoId, matriz_distancias);
-
-        distTotal += rota.distancia_nm;
-        const horasTransito = diasParaHoras(rota.dias_transito);
-        const dataChegada = addHoras(datetimeAtual, horasTransito);
-
-        const caladoNaChegada = resolverCaladoPlanejamento(
-          portoInfo,
-          navioDisp.calado_carregado_metros,
-          dataChegada,
-          premissas,
-          previsoes_mare
-        );
-
-        const demandasPorto = demandasViagem.filter(
-          (d) => d.porto_destino_id === portoId
-        );
-        // demandasPorto já estão fracionadas (volume/teu/peso escalados)
-        const volPortoCbm = demandasPorto.reduce((s, d) => s + d.volume_cbm, 0);
-        const volPortoTeu = unidade === 'TEU'
-          ? demandasPorto.reduce((s, d) => s + quantidadeDemanda(d), 0)
-          : 0;
-        const pesoPorto = demandasPorto.reduce((s, d) => s + pesoDemanda(d), 0);
-        const teuReeferPorto = demandasPorto.reduce((s, d) => s + teuReeferDemanda(d), 0);
-
-        // Produtos detalhados (já escalados pelo fracionamento)
-        const produtosDetalhados: ProdutoEntrega[] = [];
-        const nomeProdutos: string[] = [];
-        for (const dem of demandasPorto) {
-          if (dem.produtos && dem.produtos.length > 0) {
-            for (const prod of dem.produtos) {
-              produtosDetalhados.push({ ...prod });
-              if (!nomeProdutos.includes(prod.nome)) nomeProdutos.push(prod.nome);
-            }
-          } else {
-            // fallback: produto legado
-            if (!nomeProdutos.includes(dem.produto)) nomeProdutos.push(dem.produto);
-          }
-        }
-
-        const diasOp = portoInfo.dias_operacao;
-        const horasOp = diasOp * 24;
-        const dataSaida = addHoras(dataChegada, horasOp);
-
-        const perfil = navioDisp.perfil_consumo;
-        custoBunkerTotal += calcularCustoBunker(
-          rota.dias_transito,
-          perfil.consumo_carregado_mt_dia,
-          premissas.bunker_preco_usd_mt,
-          vel,
-          'transito'
-        );
-        custoBunkerTotal += calcularCustoBunker(
-          diasOp,
-          perfil.consumo_descarga_mt_dia,
-          premissas.bunker_preco_usd_mt,
-          vel,
-          'descarga'
-        );
-        custoDemurrageTotal += calcularDemurrageSpot(navioDisp, diasOp);
-        custoPortuarioTotal += portoInfo.despesas_portuarias_usd;
-
-        paradas.push({
-          porto_id: portoId,
-          porto_nome: portoInfo.nome,
-          ordem: i + 1,
-          volume_entregue_cbm: volPortoCbm,
-          produtos: nomeProdutos,
-          produtos_detalhados: produtosDetalhados,
-          dias_operacao: diasOp,
-          data_chegada: dataChegada,
-          data_saida: dataSaida,
-          despesas_portuarias_usd: portoInfo.despesas_portuarias_usd,
-          calado_limite_efetivo_m: caladoNaChegada.calado_efetivo_m,
-          restricao_mare_aplicada: caladoNaChegada.fonte === 'mare' || caladoNaChegada.fonte === 'aproximada',
-          fonte_calado: caladoNaChegada.fonte,
-          volume_entregue_teu: unidade === 'TEU' ? volPortoTeu : undefined,
-          peso_entregue_t: pesoPorto > 0 ? +pesoPorto.toFixed(2) : undefined,
-          teu_reefer: teuReeferPorto > 0 ? +teuReeferPorto.toFixed(2) : undefined,
-        });
-
-        ultimaEntregaPorto[portoId] = dataSaida.slice(0, 10);
-
-        datetimeAtual = dataSaida;
-        portoAnterior = portoId;
-      }
-
-      // Retorno ao porto base
-      const rotaRetorno = obterDistancia(
-        portoAnterior, premissas.porto_origem_id, matriz_distancias
+      const r = montarViagem(
+        navioDisp,
+        dataAtual,
+        portosViagem,
+        demandasViagem,
+        volumeAcumulado,
+        pesoAcumulado,
+        teuReeferAcumulado
       );
-      distTotal += rotaRetorno.distancia_nm;
-      const horasRetorno = diasParaHoras(rotaRetorno.dias_transito);
-      const dataRetorno = addHoras(datetimeAtual, horasRetorno);
-
-      custoBunkerTotal += calcularCustoBunker(
-        rotaRetorno.dias_transito,
-        navioDisp.perfil_consumo.consumo_vazio_mt_dia,
-        premissas.bunker_preco_usd_mt,
-        vel,
-        'vazio'
-      );
-
-      const caladoIncompativel = paradas.some(
-        (pa) =>
-          pa.calado_limite_efetivo_m != null &&
-          navioDisp.calado_carregado_metros > pa.calado_limite_efetivo_m
-      );
-      if (caladoIncompativel) {
+      if (!r) {
         disponibilidadeNavios[navioDisp.id] = addDias(dataAtual, 1);
         demandasRestantes = demandasOrdenadas.filter((d) => !demandasAtendidas.has(d.id));
         continue;
       }
-
-      const tsPartida = new Date(dataAtual + 'T08:00').getTime();
-      const tsRetorno = new Date(dataRetorno).getTime();
-      const duracaoDias = Math.max(
-        1, Math.round((tsRetorno - tsPartida) / (1000 * 60 * 60 * 24))
-      );
-
-      const custoTCDiario = calcularCustoNavio(navioDisp, duracaoDias);
-      const custoReeferTotal = calcularCustoReefer(
-        teuReeferAcumulado,
-        duracaoDias,
-        premissas.custo_energia_reefer_usd_dia_teu ?? 0,
-        navioDisp.consumo_reefer_mt_dia_por_teu ?? 0,
-        premissas.bunker_preco_usd_mt
-      );
-      const custoTotal =
-        custoTCDiario + custoBunkerTotal + custoPortuarioTotal + custoDemurrageTotal + custoReeferTotal;
-      const custoPorUnidade = volumeAcumulado > 0 ? custoTotal / volumeAcumulado : 0;
-      const volTotalCbm = demandasViagem.reduce((s, d) => s + d.volume_cbm, 0);
-
-      const custos: DetalhesCustoViagem = {
-        custo_tc_diario_usd: custoTCDiario,
-        custo_bunker_usd: custoBunkerTotal,
-        custo_demurrage_usd: custoDemurrageTotal,
-        despesas_portuarias_usd: custoPortuarioTotal,
-        custo_total_usd: custoTotal,
-        custo_total_brl: custoTotal * premissas.taxa_cambio_usd_brl,
-        custo_por_cbm_usd: custoPorUnidade,
-        custo_reefer_usd: custoReeferTotal > 0 ? custoReeferTotal : undefined,
-        custo_por_unidade_usd: custoPorUnidade,
-      };
-
-      const viagem: Viagem = {
-        id: `V${String(idViagem).padStart(3, '0')}`,
-        navio_id: navioDisp.id,
-        navio_nome: navioDisp.nome,
-        tipo_navio: navioDisp.tipo,
-        data_partida: dataAtual + 'T08:00',
-        data_retorno: dataRetorno,
-        duracao_dias: duracaoDias,
-        paradas,
-        volume_total_cbm: unidade === 'TEU' ? volTotalCbm : volumeAcumulado,
-        capacidade_navio_cbm: navioDisp.capacidade_cbm,
-        ocupacao_pct: ocupacaoPct,
-        distancia_total_nm: distTotal,
-        custos,
-        unidade_carga: unidade,
-        volume_total_teu: unidade === 'TEU' ? volumeAcumulado : undefined,
-        capacidade_navio_teu: unidade === 'TEU' ? capNavio : undefined,
-        peso_total_t: pesoAcumulado > 0 ? +pesoAcumulado.toFixed(2) : undefined,
-        teu_reefer_total: teuReeferAcumulado > 0 ? +teuReeferAcumulado.toFixed(2) : undefined,
-      };
-
-      viagens.push(viagem);
-      idViagem++;
-
-      for (const dem of demandasViagem) {
-        const saldo = (qtdeRestante[dem.id] ?? 0) - quantidadeDemanda(dem);
-        qtdeRestante[dem.id] = saldo;
-        // tolerância de meia unidade (m³ ou TEU) para o arredondamento do fracionamento
-        if (saldo < 0.5) demandasAtendidas.add(dem.id);
-      }
-
-      disponibilidadeNavios[navioDisp.id] = addDias(
-        dataRetorno, premissas.intervalo_minimo_dias
-      );
-
-      demandasRestantes = demandasOrdenadas.filter((d) => !demandasAtendidas.has(d.id));
+      registrarViagem(r, navioDisp, demandasViagem);
 
       onProgress?.(
         40 + Math.min(50, iteracoes),
         `Planejando viagens... (${viagens.length} viagens geradas)`
       );
+    }
+    }
+
+    /**
+     * Planejamento pela data de necessidade: atende primeiro a demanda mais urgente,
+     * com o navio que a entrega com menor atraso, e só junta à viagem outras cargas
+     * que cheguem até o dia pedido sem atrasar as que já estão a bordo. A partida é
+     * marcada para que nenhuma carga chegue mais de `antecedencia` dias antes do pedido.
+     */
+    function planejarNoPrazo() {
+      const antecedencia = premissas.antecedencia_maxima_dias ?? ANTECEDENCIA_MAXIMA_PADRAO_DIAS;
+      const urgencia: Record<string, number> = {};
+      for (const d of demandas) {
+        urgencia[d.id] =
+          Date.parse(d.data_necessidade + 'T12:00:00Z') / DIA_MS +
+          (aleatorio ? (aleatorio() - 0.5) * 2 * RUIDO_URGENCIA_DIAS : 0);
+      }
+      const semNavio = new Set<string>();
+      const pendentes = () =>
+        demandas
+          .filter((d) => !demandasAtendidas.has(d.id) && !semNavio.has(d.id))
+          .sort((a, b) => urgencia[a.id] - urgencia[b.id]);
+      const saldoDe = (d: Demanda): Demanda => {
+        const saldo = qtdeRestante[d.id] ?? quantidadeDemanda(d);
+        return saldo < quantidadeDemanda(d) ? fracionarDemanda(d, saldo) : d;
+      };
+
+      /** Partida mais cedo que respeita a antecedência máxima; atraso de cada carga. */
+      const agendar = (navio: Navio, itens: Demanda[], seq: string[]) => {
+        const off = horasAteChegada(seq);
+        let diaPartida = Date.parse(disponibilidadeNavios[navio.id] + 'T00:00:00Z') / DIA_MS;
+        for (const d of itens) {
+          const inicioJanela = Date.parse(d.data_necessidade + 'T00:00:00Z') - antecedencia * DIA_MS;
+          const minDia = Math.ceil(
+            (inicioJanela - (off[d.porto_destino_id] + 8) * 3_600_000) / DIA_MS
+          );
+          diaPartida = Math.max(diaPartida, minDia);
+        }
+        const partida = new Date(diaPartida * DIA_MS).toISOString().slice(0, 10);
+        const atrasos: Record<string, number> = {};
+        for (const d of itens) {
+          atrasos[d.id] = diasAtraso(
+            addHoras(partida + 'T08:00', off[d.porto_destino_id]),
+            d.data_necessidade
+          );
+        }
+        return { partida, atrasos };
+      };
+
+      /** Custo da viagem com estas cargas, ou Infinity se o calado não permite. */
+      const custoViagem = (navio: Navio, partida: string, seq: string[], itens: Demanda[]): number => {
+        let vol = 0;
+        let pes = 0;
+        let ref = 0;
+        for (const d of itens) {
+          vol += quantidadeDemanda(d);
+          pes += pesoDemanda(d);
+          ref += teuReeferDemanda(d);
+        }
+        const r = montarViagem(navio, partida, seq, itens, vol, pes, ref);
+        return r ? r.viagem.custos.custo_total_usd : Infinity;
+      };
+
+      /** Menor custo de levar só esta carga, no navio compatível mais barato. */
+      const cacheIsolado = new Map<string, number>();
+      const custoIsolado = (dem: Demanda): number => {
+        const qtde = quantidadeDemanda(dem);
+        const chave = `${dem.id}|${Math.round(qtde)}`;
+        const salvo = cacheIsolado.get(chave);
+        if (salvo !== undefined) return salvo;
+        const pinfo = portos.find((pt) => pt.id === dem.porto_destino_id);
+        let melhor = Infinity;
+        for (const nav of naviosAtivos) {
+          if (!pinfo || !unidadeCompativel(nav, dem)) continue;
+          const cap = capacidadeNavio(nav);
+          if (cap <= 0) continue;
+          const q = Math.min(qtde, cap);
+          const parte = q < qtde - 1e-9 ? fracionarDemanda(dem, q) : dem;
+          const c = custoViagem(nav, dem.data_necessidade, [dem.porto_destino_id], [parte]);
+          if (Number.isFinite(c)) melhor = Math.min(melhor, (c / q) * qtde);
+        }
+        cacheIsolado.set(chave, melhor);
+        return melhor;
+      };
+
+      // Uma carga só entra numa viagem se o custo a mais for menor que levá-la sozinha.
+      // Nas partidas aleatórias, o critério varia um pouco para explorar outros planos.
+      const fatorInsercao = aleatorio ? 0.75 + 0.5 * aleatorio() : 1;
+
+      let iteracoes = 0;
+      const MAX_ITER_PRAZO = 800;
+      while (iteracoes++ < MAX_ITER_PRAZO) {
+        const pend = pendentes();
+        if (pend.length === 0) break;
+        const alvo = saldoDe(pend[0]);
+        const portoAlvo = portos.find((pt) => pt.id === alvo.porto_destino_id);
+        if (!portoAlvo) {
+          semNavio.add(alvo.id);
+          continue;
+        }
+
+        // Navio que entrega a demanda mais urgente com menor atraso; entre os de mesmo
+        // atraso, o de menor custo por unidade levando só essa carga
+        let escolhido: { navio: Navio; qtde: number; atraso: number; custoUnit: number } | null = null;
+        for (const nav of filaNavio) {
+          if (disponibilidadeNavios[nav.id] > premissas.fim_periodo) continue;
+          if (!unidadeCompativel(nav, alvo)) continue;
+          if (!navioElegivelParaPorto(nav, portoAlvo, `${alvo.data_necessidade}T12:00`, premissas, previsoes_mare)) continue;
+          const qtde = Math.min(quantidadeDemanda(alvo), capacidadeNavio(nav) * (p.ocMax / 100));
+          if (qtde <= 0) continue;
+          const fr = qtde / Math.max(quantidadeDemanda(alvo), 1e-9);
+          if (pesoDemanda(alvo) * fr > (nav.capacidade_peso_t ?? Infinity) + 1e-6) continue;
+          if (teuReeferDemanda(alvo) * fr > (nav.slots_reefer ?? Infinity) + 1e-6) continue;
+          const ag = agendar(nav, [alvo], [alvo.porto_destino_id]);
+          if (ag.partida > premissas.fim_periodo) continue;
+          const atraso = ag.atrasos[alvo.id];
+          const parte = qtde < quantidadeDemanda(alvo) - 1e-9 ? fracionarDemanda(alvo, qtde) : alvo;
+          const custo = custoViagem(nav, ag.partida, [alvo.porto_destino_id], [parte]);
+          if (!Number.isFinite(custo)) continue;
+          const custoUnit = (custo / qtde) * (aleatorio ? 1 + 0.3 * aleatorio() : 1);
+          if (
+            !escolhido ||
+            atraso < escolhido.atraso ||
+            (atraso === escolhido.atraso && custoUnit < escolhido.custoUnit - 1e-9)
+          ) {
+            escolhido = { navio: nav, qtde, atraso, custoUnit };
+          }
+        }
+        if (!escolhido) {
+          semNavio.add(alvo.id);
+          continue;
+        }
+
+        const navio = escolhido.navio;
+        const capNavio = capacidadeNavio(navio);
+        const capMax = capNavio * (p.ocMax / 100);
+        const capPeso = navio.capacidade_peso_t ?? Infinity;
+        const slotsReefer = navio.slots_reefer ?? Infinity;
+        const itens: Demanda[] = [];
+        let volume = 0;
+        let peso = 0;
+        let reefer = 0;
+        const embarcar = (dem: Demanda, qtde: number) => {
+          const fr = qtde / Math.max(quantidadeDemanda(dem), 1e-9);
+          itens.push(fr < 1 - 1e-9 ? fracionarDemanda(dem, qtde) : dem);
+          volume += qtde;
+          peso += pesoDemanda(dem) * fr;
+          reefer += teuReeferDemanda(dem) * fr;
+        };
+        embarcar(alvo, escolhido.qtde);
+        let seq = [alvo.porto_destino_id];
+        let ag = agendar(navio, itens, seq);
+        let custoAtual = custoViagem(navio, ag.partida, seq, itens);
+
+        for (const original of pend.slice(1)) {
+          if (volume >= capMax - 1e-6) break;
+          const e = saldoDe(original);
+          if (!unidadeCompativel(navio, e)) continue;
+          const pinfo = portos.find((pt) => pt.id === e.porto_destino_id);
+          if (!pinfo) continue;
+          if (!navioElegivelParaPorto(navio, pinfo, `${e.data_necessidade}T12:00`, premissas, previsoes_mare)) continue;
+          if (!produtosCompativeis([...itens, e])) continue;
+          const portoNovo = !seq.includes(e.porto_destino_id);
+          if (portoNovo && seq.length >= maxPortosEfetivo) continue;
+          const qtde = Math.min(quantidadeDemanda(e), capMax - volume);
+          if (qtde <= 0) continue;
+          const fr = qtde / Math.max(quantidadeDemanda(e), 1e-9);
+          if (peso + pesoDemanda(e) * fr > capPeso + 1e-6) continue;
+          if (reefer + teuReeferDemanda(e) * fr > slotsReefer + 1e-6) continue;
+          const eq = fr < 1 - 1e-9 ? fracionarDemanda(e, qtde) : e;
+          const novaSeq = portoNovo
+            ? otimizarSequenciaPortos([...seq, e.porto_destino_id], premissas.porto_origem_id, matriz_distancias)
+            : seq;
+          const novo = agendar(navio, [...itens, eq], novaSeq);
+          if (novo.partida > premissas.fim_periodo) continue;
+          if (novo.atrasos[eq.id] > 0) continue;
+          if (itens.some((it) => novo.atrasos[it.id] > ag.atrasos[it.id])) continue;
+          if (!respeitaJanelaRessuprimento(e, novo.partida, ultimaEntregaPorto[e.porto_destino_id])) continue;
+          const custoNovo = custoViagem(navio, novo.partida, novaSeq, [...itens, eq]);
+          if (!Number.isFinite(custoNovo)) continue;
+          if (custoNovo - custoAtual > fatorInsercao * custoIsolado(eq)) continue;
+          embarcar(e, qtde);
+          seq = novaSeq;
+          ag = novo;
+          custoAtual = custoNovo;
+        }
+
+        // Ocupação abaixo do mínimo: espera um dia se isso não atrasa nenhuma carga
+        const ocupacaoPct = capNavio > 0 ? (volume / capNavio) * 100 : 0;
+        if (ocupacaoPct < p.ocMin) {
+          const dispAnterior = disponibilidadeNavios[navio.id];
+          disponibilidadeNavios[navio.id] = addDias(ag.partida, 1);
+          const adiado = agendar(navio, itens, seq);
+          const semPiora =
+            adiado.partida <= premissas.fim_periodo &&
+            itens.every((it) => adiado.atrasos[it.id] <= ag.atrasos[it.id]);
+          if (semPiora) continue;
+          disponibilidadeNavios[navio.id] = dispAnterior;
+        }
+
+        const r = montarViagem(navio, ag.partida, seq, itens, volume, peso, reefer);
+        if (!r) {
+          disponibilidadeNavios[navio.id] = addDias(ag.partida, 1);
+          continue;
+        }
+        registrarViagem(r, navio, itens);
+        onProgress?.(
+          40 + Math.min(50, viagens.length * 5),
+          `Planejando viagens no prazo... (${viagens.length} viagens geradas)`
+        );
+      }
     }
 
     onProgress?.(90, 'Calculando métricas finais...');
@@ -614,6 +1175,14 @@ export function executarOtimizacao(
     const demandaAtendidaPct = pcts.length > 0 ? pcts.reduce((a, b) => a + b, 0) / pcts.length : 0;
 
     const custoTotalUsd = viagens.reduce((s, v) => s + v.custos.custo_total_usd, 0);
+    let entregasAtrasadas = 0;
+    let atrasoMaximo = 0;
+    for (const v of viagens)
+      for (const pa of v.paradas) {
+        const a = pa.atraso_dias ?? 0;
+        if (a > 0) entregasAtrasadas++;
+        if (a > atrasoMaximo) atrasoMaximo = a;
+      }
     const ocupacaoMedia =
       viagens.length > 0
         ? viagens.reduce((s, v) => s + v.ocupacao_pct, 0) / viagens.length
@@ -641,6 +1210,8 @@ export function executarOtimizacao(
       volume_total_entregue_teu: entregueTeu,
       volume_total_demandado_teu: demandadoTeu,
       teu_reefer_total: reeferTotal > 0 ? +reeferTotal.toFixed(2) : undefined,
+      entregas_atrasadas: entregasAtrasadas,
+      atraso_maximo_dias: atrasoMaximo,
     };
 
     onProgress?.(100, 'Otimização concluída!');
@@ -682,9 +1253,10 @@ export function executarOtimizacao(
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * Recomenda o cenário de menor custo total entre os que atendem a maior parcela
- * da demanda (tolerância de 0,5 ponto percentual). Cenários sem viagem nunca são
- * recomendados: custo zero com demanda zero não é economia.
+ * Recomenda, entre os cenários que atendem a maior parcela da demanda (tolerância
+ * de 0,5 ponto percentual), o de menor atraso máximo nas entregas e, depois, o de
+ * menor custo total. Cenários sem viagem nunca são recomendados: custo zero com
+ * demanda zero não é economia.
  */
 export function escolherCenarioRecomendado(cenarios: CenarioOtimizacao[]): CenarioOtimizacao {
   const validos = cenarios.filter(
@@ -695,9 +1267,13 @@ export function escolherCenarioRecomendado(cenarios: CenarioOtimizacao[]): Cenar
   const candidatos = validos.filter(
     (c) => c.metricas.demanda_atendida_pct >= maiorCobertura - 0.5
   );
-  return candidatos.reduce((melhor, c) =>
-    c.metricas.custo_total_usd < melhor.metricas.custo_total_usd ? c : melhor
-  );
+  // Entre os de maior cobertura: menor atraso máximo, depois menor custo
+  return candidatos.reduce((melhor, c) => {
+    const ac = c.metricas.atraso_maximo_dias ?? 0;
+    const am = melhor.metricas.atraso_maximo_dias ?? 0;
+    if (ac !== am) return ac < am ? c : melhor;
+    return c.metricas.custo_total_usd < melhor.metricas.custo_total_usd ? c : melhor;
+  });
 }
 
 /** Menor custo por unidade entregue (m³ ou TEU) entre os cenários com viagens. */
