@@ -197,6 +197,17 @@ class DeduplicacaoDaColeta(unittest.TestCase):
             indice = coleta.ler_indice(pasta)
             self.assertEqual([r["situacao"].split()[0] for r in indice], ["novo", "inalterado", "novo"])
 
+    def test_indice_perdido_nao_duplica_o_arquivo_do_dia(self):
+        pdf = (FIXTURES / "sfs_2026-12-07_1730.pdf").read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = Path(tmp) / "paranagua"
+            coleta.guardar(pasta, dt.date(2026, 12, 7), "pdf", pdf, "url")
+            (pasta / "indice.csv").unlink()
+            msg = coleta.guardar(pasta, dt.date(2026, 12, 7), "pdf", pdf, "url")
+            self.assertTrue(msg.startswith("inalterado"))
+            self.assertEqual([p.name for p in pasta.glob("*.pdf")], ["2026-12-07.pdf"])
+            self.assertEqual(coleta.ler_indice(pasta)[0]["arquivo"], "2026-12-07.pdf")
+
     def test_pagina_de_erro_nao_passa_como_pdf(self):
         with self.assertRaises(coleta.ColetaFalhou):
             coleta.exigir_pdf(b"<!DOCTYPE html><html>404</html>", "url")

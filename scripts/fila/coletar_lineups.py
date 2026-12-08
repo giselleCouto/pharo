@@ -152,6 +152,10 @@ def guardar(pasta: Path, data: dt.date, extensao: str, dados: bytes, url: str) -
         return f"inalterado, igual a {repetido['arquivo']}"
 
     nome = f"{data.isoformat()}.{extensao}"
+    if (pasta / nome).exists() and hash_conteudo((pasta / nome).read_bytes()) == sha:
+        # O arquivo do dia já é este, mas o índice não sabia (índice apagado ou perdido).
+        anotar_indice(pasta, {**linha, "arquivo": nome, "situacao": "reindexado"})
+        return f"inalterado, {nome} já estava na pasta (índice atualizado)"
     if (pasta / nome).exists():
         # Mesmo dia, conteúdo diferente (o porto atualizou depois): guarda as duas versões.
         nome = f"{data.isoformat()}_{momento:%H%M}.{extensao}"
