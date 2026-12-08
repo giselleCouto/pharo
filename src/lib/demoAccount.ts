@@ -3,8 +3,9 @@
  */
 import type { Tenant, TenantUser } from '@/lib/tenant';
 import { verificarResetMensal, tenantKey } from '@/lib/tenant';
-import { DEMO_LIMITE_BROWSER } from '@/lib/demoUsage';
-import { salvarConfiguracaoInicialTenant } from '@/lib/trialConfig';
+import { DEMO_LIMITE_BROWSER, DEMO_USO_BROWSER_KEY } from '@/lib/demoUsage';
+import { salvarConfiguracaoInicialTenant, dataLocalIso } from '@/lib/trialConfig';
+import { VERSAO_EXEMPLO } from '@/data/index';
 
 export const DEMO_TENANT_ID = 'demo-pharos';
 export const DEMO_EMAIL = 'demo@pharos.app';
@@ -97,8 +98,32 @@ export function ensureDemoAccount(): void {
   localStorage.removeItem(credKey(LEGACY_TENANT_ID, LEGACY_EMAIL));
   localStorage.removeItem(credKey(DEMO_TENANT_ID, LEGACY_EMAIL));
 
-  if (typeof window !== 'undefined' && !localStorage.getItem(tenantKey(DEMO_TENANT_ID, 'config'))) {
+  if (typeof window !== 'undefined' && exemploDemoDesatualizado()) {
     salvarConfiguracaoInicialTenant(DEMO_TENANT_ID);
+    // Exemplo novo: o navegador recomeça a contagem de simulações da demonstração.
+    if (localStorage.getItem(VERSAO_EXEMPLO_KEY) !== VERSAO_EXEMPLO) {
+      localStorage.removeItem(DEMO_USO_BROWSER_KEY);
+    }
+    localStorage.setItem(VERSAO_EXEMPLO_KEY, VERSAO_EXEMPLO);
+  }
+}
+
+const VERSAO_EXEMPLO_KEY = tenantKey(DEMO_TENANT_ID, 'versao_exemplo');
+
+/**
+ * A conta demo recarrega o exemplo quando não há configuração salva, quando o
+ * exemplo mudou de versão ou quando o período salvo já terminou.
+ */
+function exemploDemoDesatualizado(): boolean {
+  const raw = localStorage.getItem(tenantKey(DEMO_TENANT_ID, 'config'));
+  if (!raw) return true;
+  if (localStorage.getItem(VERSAO_EXEMPLO_KEY) !== VERSAO_EXEMPLO) return true;
+  try {
+    const cfg = JSON.parse(raw) as { premissas?: { fim_periodo?: string } };
+    const fim = cfg.premissas?.fim_periodo;
+    return !fim || fim < dataLocalIso();
+  } catch {
+    return true;
   }
 }
 

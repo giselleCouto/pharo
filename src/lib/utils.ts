@@ -14,6 +14,16 @@ export function formatarUsd(valor: number): string {
   }).format(valor);
 }
 
+/** Valor unitário em USD com centavos (ex.: custo por m³). */
+export function formatarUsdUnitario(valor: number): string {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(valor);
+}
+
 export function formatarBrl(valor: number): string {
   return new Intl.NumberFormat('pt-BR', {
     style: 'currency',
@@ -43,6 +53,8 @@ export function formatarNm(valor: number): string {
 
 export function formatarData(dateStr: string): string {
   if (!dateStr) return '-';
-  const [year, month, day] = dateStr.split('-');
-  return `${day}/${month}/${year}`;
+  // Aceita AAAA-MM-DD e AAAA-MM-DDTHH:mm
+  const [data, hora] = dateStr.split('T');
+  const [year, month, day] = data.split('-');
+  return hora ? `${day}/${month}/${year} ${hora.slice(0, 5)}` : `${day}/${month}/${year}`;
 }
