@@ -279,7 +279,7 @@ export default function LandingPage() {
             </div>
 
             <h1 className="text-4xl lg:text-5xl xl:text-6xl font-black leading-tight">
-              Reduza{' '}
+              Reduza até{' '}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-400">
                 23% do custo
               </span>{' '}
@@ -295,7 +295,7 @@ export default function LandingPage() {
             {/* Stats rápidas */}
             <div className="grid grid-cols-3 gap-4 py-2">
               {[
-                { val: '23%', label: 'economia média', icon: Fuel, cor: '#34d399' },
+                { val: 'até 23%', label: 'economia de combustível', icon: Fuel, cor: '#34d399' },
                 { val: '4×', label: 'cenários/execução', icon: Zap, cor: '#60a5fa' },
                 { val: '∞', label: 'portos por viagem', icon: Globe, cor: '#c084fc' },
               ].map(s => (

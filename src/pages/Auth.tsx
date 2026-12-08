@@ -157,7 +157,7 @@ export default function AuthPage() {
 
           <div className="space-y-3">
             {[
-              { val: '23%', desc: 'redução média de custo de combustível' },
+              { val: 'até 23%', desc: 'redução de custo de combustível' },
               { val: '4×', desc: 'cenários otimizados em paralelo' },
               { val: '∞', desc: 'portos e navios no Enterprise' },
               { val: '100%', desc: 'isolamento de dados por empresa' },
