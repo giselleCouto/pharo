@@ -86,6 +86,20 @@ npx esbuild scripts/testar-plano-viagem.ts --bundle --platform=node --format=esm
 node testar-plano-viagem.mjs
 ```
 
+Draft with port-authority rules (under-keel clearance per channel stretch and date, Itajaí example) and the Itajaí regression (36 cm worst weekly spread, 26 cm mean, Dec/2026–Mar/2027):
+
+```bash
+npx esbuild scripts/testar-calado-autoridade.ts --bundle --platform=node --outfile=testar-calado.cjs
+node testar-calado.cjs
+```
+
+Tide engine against the DHN tide tables (10 catalog ports):
+
+```bash
+npx esbuild scripts/validar-mare-dhn.ts --bundle --platform=node --outfile=validar-mare.cjs
+node validar-mare.cjs
+```
+
 ## Decision-Science Angle
 
 This repository is a public example of applied mathematical modeling for operational decision support. It is especially relevant for:

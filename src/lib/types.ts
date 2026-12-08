@@ -28,6 +28,13 @@ export interface JanelaMare {
   duracao_horas: number;
   viavel: boolean;
   restricao_noturna_bloqueada: boolean;
+  // ── Restrição da autoridade marítima (presentes só quando há trechos ou restrição) ──
+  /** Trecho que limita o calado na preamar da janela (o mais raso depois da folga). */
+  trecho_limitante?: string;
+  /** Folga sob a quilha aplicada no trecho limitante (m). */
+  folga_aplicada_m?: number;
+  /** A janela só conta horas de maré enchente (regra da autoridade). */
+  so_mare_enchente?: boolean;
 }
 
 export interface ValidacaoCalado {
@@ -68,6 +75,35 @@ export interface RestricoesMare {
   };
 }
 
+// ── Restrições da autoridade marítima ──────────────────────────
+/** Trecho do acesso aquaviário com profundidade própria (canal, bacia de evolução, berço). */
+export interface TrechoAcesso {
+  id: string;                 // 'canal_externo' | 'canal_interno' | 'bacia_1' ...
+  nome: string;
+  profundidade_m: number;     // sobre o zero hidrográfico, do último levantamento batimétrico
+  data_levantamento?: string; // YYYY-MM-DD (ou YYYY-MM quando só se sabe o mês)
+}
+
+/**
+ * Regra da autoridade marítima (Capitania dos Portos, NPCP) para um porto: folga
+ * sob a quilha mínima em certos trechos, com vigência. Fora da vigência, ou num
+ * trecho que a regra não cobre, vale a margem de segurança global das premissas.
+ */
+export interface RestricaoAutoridade {
+  id?: string;
+  porto_id: string;
+  /** Ids dos trechos (Porto.trechos) a que a regra se aplica; vazio = todos. */
+  trechos: string[];
+  folga_quilha_m: number;     // ex.: 1.30
+  vigencia_inicio: string;    // YYYY-MM-DD (hora de Brasília)
+  vigencia_fim?: string;      // YYYY-MM-DD inclusive; vazio = até nova ordem
+  /** Manobra só com a maré subindo (enchente). */
+  so_mare_enchente?: boolean;
+  fonte: string;              // ex.: "Ofício da CPSC de 02/12/2026"
+  /** Dado ainda não conferido na norma (NPCP/ofício): a tela mostra o aviso. */
+  conferir_na_npcp?: boolean;
+}
+
 export interface Porto {
   id: string;
   nome: string;
@@ -83,6 +119,11 @@ export interface Porto {
   restricao_noturna?: boolean;     // restrição noturna para calados altos
   referencial_datum?: 'ZH' | 'NR' | 'MSL'; // Zero Hidrográfico, Nível de Redução, Nível Médio
   offset_mare_m?: number;          // correção de altura local (ex: canal interno)
+  /**
+   * Trechos do acesso com profundidade própria. Quando presentes, o calado possível
+   * numa hora é o menor, entre os trechos, de profundidade + maré − folga.
+   */
+  trechos?: TrechoAcesso[];
 }
 
 export interface MatrizDistancia {
@@ -142,6 +183,11 @@ export interface Navio {
   altura_empilhamento_max?: number;
   /** Bunker extra por dia para gerar energia de cada TEU reefer (MT/dia/TEU). */
   consumo_reefer_mt_dia_por_teu?: number;
+  // ── Fator de carga por centímetro de calado ─────────────────────
+  /** Toneladas por centímetro de imersão (TPC), granel. */
+  tpc_t_cm?: number;
+  /** TEU por centímetro de calado, contêiner (ex.: ~4 reefers/cm em Itajaí). */
+  teu_por_cm?: number;
 }
 
 /** Previsão de maré / profundidade por porto e janela (DHN, NOAA, harmônica). */
@@ -230,6 +276,8 @@ export interface ConfiguracaoOtimizacao {
   demandas: Demanda[];
   premissas: Premissas;
   previsoes_mare?: PrevisaoMarePorto[];
+  /** Regras da autoridade marítima por porto e trecho (folga sob a quilha, vigência). */
+  restricoes_autoridade?: RestricaoAutoridade[];
 }
 
 // ═══════════════════════════════════════════════════════════════

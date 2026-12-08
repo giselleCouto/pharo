@@ -1,7 +1,9 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useOtimizadorStore } from '@/hooks/useOtimizador';
-import { Porto, Navio, Demanda, MatrizDistancia, ProdutoEntrega } from '@/lib/types';
+import { Porto, Navio, Demanda, MatrizDistancia, ProdutoEntrega, RestricaoAutoridade } from '@/lib/types';
 import { TideCalendar } from '@/components/TideCalendar';
+import { RestricoesAutoridadeEditor } from '@/components/RestricoesAutoridadeEditor';
+import type { FatorCarga } from '@/lib/cargaRecuperavel';
 import { PORTOS_MARE } from '@/lib/tideEngine';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -169,6 +171,23 @@ function NavioRow({ navio, onChange, onRemove }: {
           <Button size="icon" variant="ghost" onClick={onRemove} className="h-8 w-8 text-destructive hover:bg-destructive/10 mb-0.5">
             <Trash2 className="w-3 h-3" />
           </Button>
+        </div>
+      </div>
+      <div className="grid grid-cols-5 gap-3">
+        <div>
+          <Label className="text-xs text-muted-foreground" title="Toneladas por centímetro de imersão">TPC (t/cm)</Label>
+          <Input type="number" step="1" min="0" value={navio.tpc_t_cm ?? ''} placeholder="—"
+            onChange={(e) => onChange({ ...navio, tpc_t_cm: parseFloat(e.target.value) || undefined })}
+            className="h-8 text-sm mt-1 font-mono" />
+        </div>
+        <div>
+          <Label className="text-xs text-muted-foreground" title="Contêineres por centímetro de calado">TEU por cm</Label>
+          <Input type="number" step="0.5" min="0" value={navio.teu_por_cm ?? ''} placeholder="—"
+            onChange={(e) => onChange({ ...navio, teu_por_cm: parseFloat(e.target.value) || undefined })}
+            className="h-8 text-sm mt-1 font-mono" />
+        </div>
+        <div className="col-span-3 flex items-end pb-1.5 text-[11px] text-muted-foreground">
+          Fator de carga por cm de calado: converte os centímetros que cada janela de maré dá a mais em carga recuperável.
         </div>
       </div>
     </div>
@@ -414,9 +433,26 @@ function MatrizDistancias({ portos, matriz, onChange }: {
 
 // ─── Página Principal ──────────────────────────────────────────
 // ─── MaresTab ────────────────────────────────────────────────────────────────
-function MaresTab({ config }: { config: { portos: Porto[]; premissas: { inicio_periodo: string; fim_periodo: string; margem_seguranca_mare_m?: number; margem_meteorologica_m?: number; worldtides_api_key?: string } } }) {
+function MaresTab({ config }: { config: { portos: Porto[]; navios: Navio[]; restricoes_autoridade?: RestricaoAutoridade[]; premissas: { inicio_periodo: string; fim_periodo: string; margem_seguranca_mare_m?: number; margem_meteorologica_m?: number; worldtides_api_key?: string } } }) {
   const [portoSel, setPortoSel] = useState<string>(config.portos[0]?.id ?? 'TEMADRE');
   const [caladoNavio, setCaladonavio] = useState(14.0);
+
+  // Trechos e regras da autoridade do porto selecionado
+  const portoObj = config.portos.find(p => p.id === portoSel);
+  const acesso = useMemo(() => {
+    const regras = config.restricoes_autoridade?.filter(r => r.porto_id === portoSel) ?? [];
+    if (!portoObj?.trechos?.length && !regras.length) return undefined;
+    return { trechos: portoObj?.trechos, restricoes: regras };
+  }, [portoObj, portoSel, config.restricoes_autoridade]);
+
+  // Fator de carga: o do primeiro navio ativo que tiver um; editável aqui
+  const fatorNavio = useMemo(() => {
+    const n = config.navios.find(x => x.ativo && (x.teu_por_cm || x.tpc_t_cm));
+    if (!n) return undefined;
+    return n.teu_por_cm ? { valor: n.teu_por_cm, unidade: 'TEU' as const } : { valor: n.tpc_t_cm!, unidade: 't' as const };
+  }, [config.navios]);
+  const [fatorEdit, setFatorEdit] = useState<FatorCarga | null>(null);
+  const fator: FatorCarga | undefined = fatorEdit ?? fatorNavio;
 
   const dataInicio = useMemo(() => {
     const d = new Date(config.premissas.inicio_periodo + 'T12:00:00Z');
@@ -465,6 +501,27 @@ function MaresTab({ config }: { config: { portos: Porto[]; premissas: { inicio_p
                 className="mt-1 h-9 font-mono"
               />
             </div>
+            <div className="w-48">
+              <Label className="text-xs text-muted-foreground">Carga por cm de calado</Label>
+              <div className="flex gap-1 mt-1">
+                <Input type="number" step="0.5" min="0" placeholder="—"
+                  value={fator?.valor ?? ''}
+                  onChange={e => {
+                    const v = parseFloat(e.target.value);
+                    setFatorEdit(v > 0 ? { valor: v, unidade: fator?.unidade ?? 'TEU' } : null);
+                  }}
+                  className="h-9 font-mono"
+                />
+                <select
+                  value={fator?.unidade ?? 'TEU'}
+                  onChange={e => setFatorEdit({ valor: fator?.valor ?? 1, unidade: e.target.value as 'TEU' | 't' })}
+                  className="h-9 text-xs rounded-md border border-input bg-background px-1.5"
+                >
+                  <option value="TEU">TEU/cm</option>
+                  <option value="t">t/cm</option>
+                </select>
+              </div>
+            </div>
           </div>
 
           {PORTOS_MARE[portoSel] ? (
@@ -475,6 +532,8 @@ function MaresTab({ config }: { config: { portos: Porto[]; premissas: { inicio_p
               dias={7}
               margemSeg={config.premissas.margem_seguranca_mare_m ?? 0.5}
               margemMet={config.premissas.margem_meteorologica_m ?? 0.5}
+              acesso={acesso}
+              fatorCarga={fator}
             />
           ) : (
             <div className="p-4 rounded-lg border border-warning/20 bg-warning/5 text-sm text-warning flex items-center gap-2">
@@ -1025,7 +1084,13 @@ export default function ConfiguracaoPage() {
         </TabsContent>
 
         {/* ──────────────────────────────────────── ABA MARÉS */}
-        <TabsContent value="mares">
+        <TabsContent value="mares" className="space-y-4">
+          <RestricoesAutoridadeEditor
+            portos={config.portos}
+            restricoes={config.restricoes_autoridade ?? []}
+            onChangePortos={(portos) => setConfig((c) => ({ ...c, portos }))}
+            onChangeRestricoes={(restricoes_autoridade) => setConfig((c) => ({ ...c, restricoes_autoridade }))}
+          />
           <MaresTab config={config} />
         </TabsContent>
       </Tabs>

@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useOtimizadorStore } from '@/hooks/useOtimizador';
-import { TipoCenario, CenarioOtimizacao, Viagem } from '@/lib/types';
+import { TipoCenario, CenarioOtimizacao, Viagem, Navio, RestricaoAutoridade, TrechoAcesso } from '@/lib/types';
 import { TideCalendar } from '@/components/TideCalendar';
-import { PORTOS_MARE } from '@/lib/tideEngine';
+import { PORTOS_MARE, preverMareHarmonico, calcularJanelasNavegacao } from '@/lib/tideEngine';
+import { cargaRecuperavelPorJanela, fatorCargaNavio, formatarCarga, type FatorCarga } from '@/lib/cargaRecuperavel';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -688,9 +689,10 @@ function MaresResultados({
 }: {
   viagens: { navio_id: string; data_partida: string; paradas: { porto_id: string; data_chegada: string }[] }[];
   configuracao: {
-    portos: { id: string; nome: string; codigo: string; calado_max_metros: number }[];
-    navios: { id: string; calado_carregado_metros: number }[];
+    portos: { id: string; nome: string; codigo: string; calado_max_metros: number; trechos?: TrechoAcesso[] }[];
+    navios: Pick<Navio, 'id' | 'nome' | 'calado_carregado_metros' | 'tpc_t_cm' | 'teu_por_cm' | 'unidade_carga'>[];
     premissas: { porto_origem_id?: string; inicio_periodo?: string; margem_seguranca_mare_m?: number; margem_meteorologica_m?: number };
+    restricoes_autoridade?: RestricaoAutoridade[];
   };
 }) {
   // Porto de origem primeiro (onde os navios saem carregados), depois os destinos
@@ -727,6 +729,26 @@ function MaresResultados({
   }, [configuracao.portos, configuracao.navios, viagens, origemId]);
 
   const caladoNavio = caladoPorPorto[portoSel] ?? 14.0;
+
+  // Trechos e regras da autoridade do porto selecionado
+  const portoCfg = configuracao.portos.find((p) => p.id === portoSel);
+  const acesso = useMemo(() => {
+    const regras = configuracao.restricoes_autoridade?.filter((r) => r.porto_id === portoSel) ?? [];
+    if (!portoCfg?.trechos?.length && !regras.length) return undefined;
+    return { trechos: portoCfg?.trechos, restricoes: regras };
+  }, [portoCfg, portoSel, configuracao.restricoes_autoridade]);
+
+  // Fator de carga do navio mais fundo que opera no porto (ou o primeiro que tiver um)
+  const fator: FatorCarga | undefined = useMemo(() => {
+    const ids = new Set<string>();
+    for (const v of viagens) {
+      if (portoSel === origemId || v.paradas.some((p) => p.porto_id === portoSel)) ids.add(v.navio_id);
+    }
+    const candidatos = configuracao.navios
+      .filter((n) => ids.has(n.id) && fatorCargaNavio(n))
+      .sort((a, b) => b.calado_carregado_metros - a.calado_carregado_metros);
+    return fatorCargaNavio(candidatos[0] ?? configuracao.navios.find((n) => fatorCargaNavio(n)));
+  }, [viagens, portoSel, origemId, configuracao.navios]);
 
   const dataInicio = useMemo(() => {
     const str = configuracao.premissas?.inicio_periodo;
@@ -775,6 +797,18 @@ function MaresResultados({
             dias={14}
             margemSeg={configuracao.premissas?.margem_seguranca_mare_m ?? 0.5}
             margemMet={configuracao.premissas?.margem_meteorologica_m ?? 0.5}
+            acesso={acesso}
+            fatorCarga={fator}
+          />
+          <TabelaCargaRecuperavel
+            portoId={portoSel}
+            caladoNavio={caladoNavio}
+            dataInicio={dataInicio}
+            dias={14}
+            margemSeg={configuracao.premissas?.margem_seguranca_mare_m ?? 0.5}
+            margemMet={configuracao.premissas?.margem_meteorologica_m ?? 0.5}
+            acesso={acesso}
+            fator={fator}
           />
           {chegadasNoPorto.length > 0 && (
             <div className="p-3 rounded-lg border border-primary/20 bg-primary/5 text-sm">
@@ -801,5 +835,90 @@ function MaresResultados({
         </div>
       )}
     </div>
+  );
+}
+
+// ─── Carga recuperável por janela ─────────────────────────────────────────────
+function TabelaCargaRecuperavel({
+  portoId, caladoNavio, dataInicio, dias, margemSeg, margemMet, acesso, fator,
+}: {
+  portoId: string;
+  caladoNavio: number;
+  dataInicio: Date;
+  dias: number;
+  margemSeg: number;
+  margemMet: number;
+  acesso?: { trechos?: TrechoAcesso[]; restricoes?: RestricaoAutoridade[] };
+  fator?: FatorCarga;
+}) {
+  const linhas = useMemo(() => {
+    const dia0 = dataInicio.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const pts = preverMareHarmonico(portoId, new Date(`${dia0}T00:00:00-03:00`), dias, 30);
+    const janelas = calcularJanelasNavegacao(portoId, caladoNavio, pts, margemSeg, margemMet, acesso);
+    return cargaRecuperavelPorJanela(portoId, janelas, acesso, margemSeg, margemMet, fator);
+  }, [portoId, caladoNavio, dataInicio, dias, margemSeg, margemMet, acesso, fator]);
+
+  const fmtHora = (iso: string) =>
+    new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
+
+  return (
+    <Card className="border-border bg-card">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base">Carga recuperável por janela</CardTitle>
+        <CardDescription>
+          Quantos centímetros cada janela dá a mais que o pior dia da mesma semana (seg–dom), com a folga
+          {acesso ? ' da autoridade' : ' de segurança'} já descontada
+          {fator ? `, convertidos pelo fator do navio (${fator.valor} ${fator.unidade === 'TEU' ? 'TEU' : 't'}/cm).` : '. Cadastre TPC ou TEU por cm no navio para ver a carga.'}
+          {' '}Só maré astronômica: sem vento nem lama fluida.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {linhas.length === 0 ? (
+          <div className="text-sm text-muted-foreground">Nenhuma janela para calado {caladoNavio} m no período.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-border text-muted-foreground font-mono">
+                  <th className="pb-2 pr-4 text-left">Janela (Brasília)</th>
+                  <th className="pb-2 pr-4 text-right">Calado máx.</th>
+                  <th className="pb-2 pr-4 text-left">Trecho limitante / folga</th>
+                  <th className="pb-2 pr-4 text-right">Pior dia da semana</th>
+                  <th className="pb-2 pr-4 text-right">cm a mais</th>
+                  <th className="pb-2 text-right">Carga recuperável</th>
+                </tr>
+              </thead>
+              <tbody>
+                {linhas.map((l) => (
+                  <tr key={l.janela.inicio} className="border-b border-border/40">
+                    <td className="py-1.5 pr-4 font-mono">
+                      {fmtHora(l.janela.inicio)} → {fmtHora(l.janela.fim).slice(0, 5) === fmtHora(l.janela.inicio).slice(0, 5)
+                        ? fmtHora(l.janela.fim).slice(-5)
+                        : fmtHora(l.janela.fim)}
+                    </td>
+                    <td className="py-1.5 pr-4 text-right font-mono">{l.janela.calado_max_disponivel_m.toFixed(2)} m</td>
+                    <td className="py-1.5 pr-4 text-muted-foreground">
+                      {l.janela.trecho_limitante
+                        ? `${l.janela.trecho_limitante} · ${l.janela.folga_aplicada_m?.toFixed(2)} m${l.janela.so_mare_enchente ? ' · enchente' : ''}`
+                        : `Canal · ${margemSeg.toFixed(2)} m`}
+                    </td>
+                    <td className="py-1.5 pr-4 text-right font-mono text-muted-foreground">
+                      {new Date(l.pior_dia_semana + 'T12:00:00-03:00').toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' })}
+                      {' '}({l.pior_calado_semana_m.toFixed(2)} m)
+                    </td>
+                    <td className={cn('py-1.5 pr-4 text-right font-mono font-bold', l.cm_a_mais > 0 ? 'text-success' : 'text-muted-foreground')}>
+                      +{l.cm_a_mais}
+                    </td>
+                    <td className="py-1.5 text-right font-mono">
+                      {fator && l.carga_a_mais != null ? `≈ ${formatarCarga(l.carga_a_mais, fator)}` : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

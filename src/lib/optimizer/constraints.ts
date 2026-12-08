@@ -1,6 +1,9 @@
-import type { ClasseIMO, Demanda, Navio, Porto, Premissas, PrevisaoMarePorto } from '../types';
+import type { ClasseIMO, Demanda, Navio, Porto, Premissas, PrevisaoMarePorto, RestricaoAutoridade } from '../types';
 import { resolverCaladoMaximoPorto, type CaladoEfetivoPorto } from '../mare';
-import { preverMareHarmonico, validarChegadaPorto, calcularJanelasNavegacao, garantirPortoMare } from '../tideEngine';
+import {
+  preverMareHarmonico, validarChegadaPorto, calcularJanelasNavegacao, garantirPortoMare,
+  dataLocalBrasilia, resolverAcessoNaData, temAcessoRestrito, type AcessoPorto,
+} from '../tideEngine';
 
 /** Matriz simplificada: produtos incompatíveis não podem compartilhar a mesma viagem. */
 const INCOMPATIVEL: Record<string, string[]> = {
@@ -61,34 +64,72 @@ export function produtosCompativeis(demandas: Demanda[]): boolean {
 const cacheCalado = new Map<string, CaladoEfetivoPorto>();
 const CACHE_CALADO_MAX = 20_000;
 
+/** Trechos do porto e regras da autoridade que valem para ele. */
+function acessoDoPorto(porto: Porto, restricoes?: RestricaoAutoridade[]): AcessoPorto | undefined {
+  const doPorto = restricoes?.filter((r) => r.porto_id === porto.id);
+  if (!porto.trechos?.length && !doPorto?.length) return undefined;
+  return { trechos: porto.trechos, restricoes: doPorto };
+}
+
+/** Converte a data de referência (AAAA-MM-DD ou AAAA-MM-DDTHH:mm, UTC) em Date. */
+function instanteRef(dataRefIso: string): Date {
+  return new Date(dataRefIso.length === 10 ? dataRefIso + 'T12:00:00Z' : dataRefIso);
+}
+
+/**
+ * Parte da chave do cache que depende da autoridade: a data local da consulta e,
+ * por trecho, profundidade e folga vigente nessa data (e o filtro de enchente).
+ * Vazia quando o porto não tem trechos nem regra — a chave fica como antes.
+ */
+function chaveAcesso(porto: Porto, acesso: AcessoPorto | undefined, dataRefIso: string, premissas: Premissas): string {
+  if (!acesso || !temAcessoRestrito(porto.id, acesso)) return '';
+  const data = dataLocalBrasilia(instanteRef(dataRefIso).getTime());
+  const a = resolverAcessoNaData(
+    porto.id, data, acesso,
+    premissas.margem_seguranca_mare_m ?? 0.5, premissas.margem_meteorologica_m ?? 0.5,
+  );
+  // Data da regra e folga de cada trecho: muda a chave quando a regra entra ou sai de vigência.
+  return [data, a.so_mare_enchente ? 'E' : '', ...a.parcelas.map((p) => `${p.trecho_id}:${p.profundidade_m}:${p.folga_m}`)].join('|');
+}
+
 export function resolverCaladoPlanejamento(
   porto: Porto,
   caladoNavioM: number,
   dataRefIso: string,
   premissas: Premissas,
-  previsoes?: PrevisaoMarePorto[]
+  previsoes?: PrevisaoMarePorto[],
+  restricoes?: RestricaoAutoridade[]
 ): CaladoEfetivoPorto {
+  const acesso = acessoDoPorto(porto, restricoes);
   if (!premissas.usar_previsao_mare) {
-    return calcularCaladoPlanejamento(porto, caladoNavioM, dataRefIso, premissas, previsoes);
+    return calcularCaladoPlanejamento(porto, caladoNavioM, dataRefIso, premissas, previsoes, acesso);
   }
   const chave = [
     porto.id, porto.calado_max_metros, porto.profundidade_canal_m, porto.amplitude_media_m,
     caladoNavioM, dataRefIso, premissas.margem_seguranca_mare_m, premissas.margem_meteorologica_m,
+    chaveAcesso(porto, acesso, dataRefIso, premissas),
   ].join('|');
   const emCache = cacheCalado.get(chave);
   if (emCache) return emCache;
-  const r = calcularCaladoPlanejamento(porto, caladoNavioM, dataRefIso, premissas, previsoes);
+  const r = calcularCaladoPlanejamento(porto, caladoNavioM, dataRefIso, premissas, previsoes, acesso);
   if (cacheCalado.size >= CACHE_CALADO_MAX) cacheCalado.clear();
   cacheCalado.set(chave, r);
   return r;
 }
 
+/**
+ * Calado efetivo do porto num instante.
+ * Com maré: o calado possível é o menor, entre os trechos do acesso, de
+ * profundidade + maré − folga vigente na data − margem meteorológica. Sem trechos
+ * nem regra da autoridade, é a conta de sempre com a margem de segurança global.
+ */
 function calcularCaladoPlanejamento(
   porto: Porto,
   caladoNavioM: number,
   dataRefIso: string,
   premissas: Premissas,
-  previsoes?: PrevisaoMarePorto[]
+  previsoes?: PrevisaoMarePorto[],
+  acesso?: AcessoPorto
 ): CaladoEfetivoPorto {
   const margemTotal =
     (premissas.margem_seguranca_mare_m ?? 0.5) + (premissas.margem_meteorologica_m ?? 0.5);
@@ -96,16 +137,15 @@ function calcularCaladoPlanejamento(
   if (premissas.usar_previsao_mare) {
     // Garante cobertura: portos sem harmônicas completas recebem síntese aproximada
     const fonteHarmonica = garantirPortoMare(porto);
-    const dt = new Date(
-      dataRefIso.length === 10 ? dataRefIso + 'T12:00:00Z' : dataRefIso
-    );
+    const dt = instanteRef(dataRefIso);
     const pontos = preverMareHarmonico(porto.id, dt, 3, 30);
     const janelas = calcularJanelasNavegacao(
       porto.id,
       caladoNavioM,
       pontos,
       premissas.margem_seguranca_mare_m ?? 0.5,
-      premissas.margem_meteorologica_m ?? 0.5
+      premissas.margem_meteorologica_m ?? 0.5,
+      acesso
     );
     const val = validarChegadaPorto(
       porto.id,
@@ -114,7 +154,8 @@ function calcularCaladoPlanejamento(
       pontos,
       premissas.margem_seguranca_mare_m ?? 0.5,
       premissas.margem_meteorologica_m ?? 0.5,
-      janelas
+      janelas,
+      acesso
     );
     const caladoHarm = val.calado_disponivel_m;
     const efetivo = Math.max(0, Math.min(porto.calado_max_metros, caladoHarm));
@@ -125,13 +166,24 @@ function calcularCaladoPlanejamento(
     };
   }
 
-  return resolverCaladoMaximoPorto(
+  const r = resolverCaladoMaximoPorto(
     porto.calado_max_metros,
     porto.id,
     dataRefIso,
     previsoes,
     margemTotal
   );
+  // Sem previsão de maré, com trechos cadastrados: o calado não passa do trecho mais
+  // raso com maré zero (zero hidrográfico) menos a folga vigente e a margem met.
+  if (acesso && porto.trechos?.length) {
+    const a = resolverAcessoNaData(
+      porto.id, dataLocalBrasilia(instanteRef(dataRefIso).getTime()), acesso,
+      premissas.margem_seguranca_mare_m ?? 0.5, premissas.margem_meteorologica_m ?? 0.5,
+    );
+    const limite = Math.min(...a.parcelas.map((p) => p.base_m));
+    if (limite < r.calado_efetivo_m) return { ...r, calado_efetivo_m: Math.max(0, +limite.toFixed(2)) };
+  }
+  return r;
 }
 
 export function navioElegivelParaPorto(
@@ -139,14 +191,16 @@ export function navioElegivelParaPorto(
   porto: Porto,
   dataRef: string,
   premissas: Premissas,
-  previsoes?: PrevisaoMarePorto[]
+  previsoes?: PrevisaoMarePorto[],
+  restricoes?: RestricaoAutoridade[]
 ): boolean {
   const calado = resolverCaladoPlanejamento(
     porto,
     navio.calado_carregado_metros,
     dataRef,
     premissas,
-    previsoes
+    previsoes,
+    restricoes
   );
   return navio.calado_carregado_metros <= calado.calado_efetivo_m;
 }
