@@ -99,10 +99,14 @@ export interface ParametrosCenario {
   prioridadeTC: boolean;
 }
 
+/** Atendimento mínimo aceito pelo Otimizador de Custo (% da demanda). */
+const COBERTURA_MINIMA_CUSTO_PCT = 80;
+
 /**
  * Otimizador de Custo: roda a heurística com cada combinação de ocupação mínima e
  * máxima, limite de portos por viagem e prioridade TC/spot, e fica com a de menor
- * custo total entre as que atendem a maior parcela da demanda.
+ * custo por unidade entregue (m³ ou TEU) entre as que atendem pelo menos 80% da
+ * demanda. Pode deixar parte da demanda de fora quando entregá-la sai caro.
  */
 function buscarCustoMinimo(
   config: ConfiguracaoOtimizacao,
@@ -123,7 +127,21 @@ function buscarCustoMinimo(
     );
     return executarOtimizacao(config, 'CUSTO_MINIMO', undefined, params);
   });
-  const escolhido = escolherCenarioRecomendado(candidatos);
+  const validos = candidatos.filter(
+    (c) => c.status === 'CONCLUIDO' && c.metricas.total_viagens > 0
+  );
+  const aceitos = validos.filter(
+    (c) => c.metricas.demanda_atendida_pct >= COBERTURA_MINIMA_CUSTO_PCT
+  );
+  const escolhido =
+    aceitos.length > 0
+      ? aceitos.reduce((melhor, c) => {
+          const dc = c.metricas.custo_medio_por_cbm_usd - melhor.metricas.custo_medio_por_cbm_usd;
+          if (Math.abs(dc) > 1e-9) return dc < 0 ? c : melhor;
+          // empate no custo unitário: maior atendimento
+          return c.metricas.demanda_atendida_pct > melhor.metricas.demanda_atendida_pct ? c : melhor;
+        })
+      : escolherCenarioRecomendado(candidatos);
   onProgress?.(100, 'Otimização concluída!');
   return {
     ...escolhido,
@@ -158,7 +176,7 @@ export function executarOtimizacao(
     CUSTO_MINIMO: {
       label: 'Otimizador de Custo',
       descricao:
-        'Menor custo total entre 48 combinações de ocupação, portos por viagem e prioridade TC/spot, sem perder cobertura de demanda',
+        'Menor custo por m³ entregue entre 48 combinações de ocupação, portos por viagem e prioridade TC/spot; pode deixar parte da demanda (até 20%) quando entregá-la sai caro',
     },
   };
 
