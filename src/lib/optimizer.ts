@@ -124,6 +124,159 @@ export interface ParametrosCenario {
   prazo?: boolean;
   /** Busca exata (enumeração com corte por limite) do plano mais barato no prazo. */
   exato?: boolean;
+  /** Modo prazo: escolhe o navio pelo menor custo ('custo') ou pela ordem da frota ('fila'). */
+  escolhaNavio?: 'custo' | 'fila';
+  /** Modo prazo: junta uma carga só se compensar ('custo') ou sempre que couber no prazo ('sempre'). */
+  insercao?: 'custo' | 'sempre';
+  /** Nas partidas com semente, embaralha também a ordem da frota (padrão: sim). */
+  variarFila?: boolean;
+  /** Preferências do cenário, aplicadas ao critério de escolha do plano (não ao custo real). */
+  politica?: PoliticaCenario;
+}
+
+/**
+ * Preferências de um cenário. Entram como acréscimo ou desconto no critério de
+ * escolha entre planos que cumprem os prazos; o custo exibido é sempre o real.
+ */
+export interface PoliticaCenario {
+  /** Ocupação abaixo da qual a viagem é penalizada (%). */
+  ocupacaoAlvo?: number;
+  /** Acréscimo por ponto percentual abaixo da ocupação-alvo (fração do custo). */
+  penalidadePorPontoOcupacao?: number;
+  /** Acréscimo para viagens em navio TC (fração do custo): favorece o spot. */
+  penalidadeTC?: number;
+  /** Desconto por porto além do primeiro (fração do custo): favorece juntar portos. */
+  bonusPorPortoExtra?: number;
+  /** Ocupação acima da qual a viagem é penalizada (%): margem de segurança na carga. */
+  ocupacaoTeto?: number;
+  /** Acréscimo por ponto percentual acima do teto (fração do custo). */
+  penalidadePorPontoAcimaTeto?: number;
+}
+
+/** Fator da política sobre o custo de uma viagem. */
+function fatorPolitica(
+  pol: PoliticaCenario | undefined,
+  nPortos: number,
+  ocupacaoPct: number,
+  tipoNavio: string
+): number {
+  if (!pol) return 1;
+  let f = 1;
+  if (pol.ocupacaoAlvo != null && pol.penalidadePorPontoOcupacao) {
+    f *= 1 + Math.max(0, pol.ocupacaoAlvo - ocupacaoPct) * pol.penalidadePorPontoOcupacao;
+  }
+  if (pol.ocupacaoTeto != null && pol.penalidadePorPontoAcimaTeto) {
+    f *= 1 + Math.max(0, ocupacaoPct - pol.ocupacaoTeto) * pol.penalidadePorPontoAcimaTeto;
+  }
+  if (pol.penalidadeTC && tipoNavio === 'TC') f *= 1 + pol.penalidadeTC;
+  if (pol.bonusPorPortoExtra) f *= Math.max(0.5, 1 - pol.bonusPorPortoExtra * Math.max(0, nPortos - 1));
+  return f;
+}
+
+/** Custo do plano ponderado pela política do cenário. */
+function objetivoPolitica(c: CenarioOtimizacao, pol?: PoliticaCenario): number {
+  return c.viagens.reduce(
+    (acc, v) =>
+      acc + v.custos.custo_total_usd * fatorPolitica(pol, v.paradas.length, v.ocupacao_pct, v.tipo_navio),
+    0
+  );
+}
+
+/**
+ * Política de cada cenário. Todos planejam no prazo; o que muda é como escolhem o
+ * navio, quando juntam cargas, a ocupação e o número de portos por viagem.
+ */
+export function parametrosCenario(tipo: TipoCenario, premissas: ConfiguracaoOtimizacao['premissas']): ParametrosCenario {
+  const maxPortosPremissa = premissas.max_portos_por_viagem || 0;
+  switch (tipo) {
+    case 'OTIMISTA':
+      return {
+        ocMin: 50,
+        ocMax: 100,
+        maxPortosCenario: 0,
+        prioridadeTC: true,
+        escolhaNavio: 'fila',
+        insercao: 'sempre',
+        politica: { bonusPorPortoExtra: 0.12, ocupacaoAlvo: 50, penalidadePorPontoOcupacao: 0.005 },
+      };
+    case 'BASE':
+      return {
+        ocMin: premissas.ocupacao_minima_pct,
+        ocMax: premissas.ocupacao_maxima_pct,
+        maxPortosCenario: maxPortosPremissa,
+        prioridadeTC: true,
+        escolhaNavio: 'fila',
+        insercao: 'custo',
+        politica: { ocupacaoAlvo: premissas.ocupacao_minima_pct, penalidadePorPontoOcupacao: 0.01 },
+      };
+    case 'CONSERVADOR':
+      // 95% de carga é preferência forte, não proibição: com teto rígido pode não
+      // existir plano que cumpra os prazos.
+      return {
+        ocMin: 70,
+        ocMax: 100,
+        maxPortosCenario: 2,
+        prioridadeTC: false,
+        escolhaNavio: 'fila',
+        insercao: 'custo',
+        politica: {
+          ocupacaoAlvo: 70,
+          penalidadePorPontoOcupacao: 0.01,
+          penalidadeTC: 0.15,
+          ocupacaoTeto: 95,
+          penalidadePorPontoAcimaTeto: 0.03,
+        },
+      };
+    case 'CUSTO_MINIMO':
+    default:
+      return { ocMin: 80, ocMax: 100, maxPortosCenario: 0, prioridadeTC: true };
+  }
+}
+
+/** Partidas por cenário (Otimista, Base, Conservador) além da partida padrão. */
+const PARTIDAS_CENARIO = 40;
+
+/**
+ * Otimista, Base e Conservador no prazo: roda a política do cenário com a ordem
+ * padrão e com 40 variações da urgência e do critério de juntar cargas (sementes
+ * fixas), e fica com o plano de maior atendimento, menor atraso e menor custo. O
+ * planejamento antigo, pela disponibilidade do navio, entra como reserva quando o
+ * prazo impede atender alguma carga.
+ */
+function buscarCenarioNoPrazo(
+  config: ConfiguracaoOtimizacao,
+  tipo: TipoCenario,
+  onProgress?: (pct: number, msg: string) => void
+): CenarioOtimizacao {
+  const inicio = Date.now();
+  const p0 = parametrosCenario(tipo, config.premissas);
+  onProgress?.(10, 'Planejando as viagens no prazo...');
+  let melhor = executarOtimizacao(config, tipo, undefined, { ...p0, prazo: false });
+  const considerar = (c: CenarioOtimizacao) => {
+    if (c.status !== 'CONCLUIDO' || c.metricas.total_viagens === 0) return;
+    if (
+      melhor.status !== 'CONCLUIDO' ||
+      melhor.metricas.total_viagens === 0 ||
+      compararPlanos(c, melhor, p0.politica) < 0
+    ) {
+      melhor = c;
+    }
+  };
+  // Busca exata com as regras e preferências do cenário
+  considerar(executarOtimizacao(config, tipo, undefined, { ...p0, prazo: true, exato: true }));
+  const base = { OTIMISTA: 1000, BASE: 2000, CONSERVADOR: 3000, CUSTO_MINIMO: 4000 }[tipo];
+  for (let k = 0; k <= PARTIDAS_CENARIO; k++) {
+    considerar(
+      executarOtimizacao(config, tipo, undefined, {
+        ...p0,
+        prazo: true,
+        variarFila: false,
+        semente: k === 0 ? undefined : base + k,
+      })
+    );
+  }
+  onProgress?.(100, 'Otimização concluída!');
+  return { ...melhor, metricas: { ...melhor.metricas, tempo_execucao_ms: Date.now() - inicio } };
 }
 
 /** Antecedência máxima padrão de uma entrega em relação à data pedida (dias). */
@@ -136,13 +289,14 @@ const RUIDO_URGENCIA_DIAS = 3;
  * Ordena planos: maior atendimento (tolerância de 0,05 ponto), depois menor atraso
  * máximo, depois menor custo total.
  */
-function compararPlanos(a: CenarioOtimizacao, b: CenarioOtimizacao): number {
+function compararPlanos(a: CenarioOtimizacao, b: CenarioOtimizacao, pol?: PoliticaCenario): number {
   const da = a.metricas.demanda_atendida_pct;
   const db = b.metricas.demanda_atendida_pct;
   if (Math.abs(da - db) > 0.05) return db - da;
   const aa = a.metricas.atraso_maximo_dias ?? 0;
   const ab = b.metricas.atraso_maximo_dias ?? 0;
   if (aa !== ab) return aa - ab;
+  if (pol) return objetivoPolitica(a, pol) - objetivoPolitica(b, pol);
   return a.metricas.custo_total_usd - b.metricas.custo_total_usd;
 }
 
@@ -244,20 +398,23 @@ export function executarOtimizacao(
   if (tipo === 'CUSTO_MINIMO' && !parametrosFixos) {
     return buscarCustoMinimo(config, onProgress);
   }
+  if (!parametrosFixos) {
+    return buscarCenarioNoPrazo(config, tipo, onProgress);
+  }
   const inicio = Date.now();
 
   const labels: Record<TipoCenario, { label: string; descricao: string }> = {
     OTIMISTA: {
       label: 'Cenário Otimista',
-      descricao: 'Maximiza demanda atendida, prioriza múltiplos portos por viagem',
+      descricao: 'Maximiza a demanda atendida e junta o máximo de portos por viagem, com entregas até a data pedida',
     },
     BASE: {
       label: 'Cenário Base',
-      descricao: 'Equilíbrio entre custo e cobertura de demanda',
+      descricao: 'Equilíbrio entre custo e cobertura com as premissas de ocupação e portos, com entregas até a data pedida',
     },
     CONSERVADOR: {
       label: 'Cenário Conservador',
-      descricao: 'Minimiza riscos, prioriza viagens curtas e navios menores',
+      descricao: 'Minimiza riscos: prioriza navios spot, até 2 portos por viagem e carga de até 95% sempre que possível, com entregas até a data pedida',
     },
     CUSTO_MINIMO: {
       label: 'Otimizador de Custo',
@@ -276,14 +433,7 @@ export function executarOtimizacao(
     // Parâmetros por cenário (maxPortos=0 → sem limite)
     const configMaxPortosPremissa = premissas.max_portos_por_viagem || 0;
 
-    const params: Record<TipoCenario, ParametrosCenario> = {
-      OTIMISTA: { ocMin: 50, ocMax: 100, maxPortosCenario: 0, prioridadeTC: true },
-      BASE: { ocMin: premissas.ocupacao_minima_pct, ocMax: premissas.ocupacao_maxima_pct, maxPortosCenario: configMaxPortosPremissa, prioridadeTC: true },
-      CONSERVADOR: { ocMin: 70, ocMax: 95, maxPortosCenario: 3, prioridadeTC: false },
-      CUSTO_MINIMO: { ocMin: 80, ocMax: 100, maxPortosCenario: 0, prioridadeTC: true },
-    };
-
-    const p = parametrosFixos ?? params[tipo];
+    const p = parametrosFixos ?? parametrosCenario(tipo, premissas);
     const maxPortosEfetivo = limitePortos(configMaxPortosPremissa, p.maxPortosCenario);
 
     onProgress?.(25, 'Analisando demandas e portos...');
@@ -309,7 +459,7 @@ export function executarOtimizacao(
     const filaPadrao = p.prioridadeTC
       ? [...naviosTC, ...naviosSPOT]
       : [...naviosSPOT, ...naviosTC];
-    const filaNavio = aleatorio ? embaralhar(filaPadrao, aleatorio) : filaPadrao;
+    const filaNavio = aleatorio && p.variarFila !== false ? embaralhar(filaPadrao, aleatorio) : filaPadrao;
 
     const disponibilidadeNavios: Record<string, string> = {};
     for (const nav of naviosAtivos) {
@@ -586,7 +736,7 @@ export function executarOtimizacao(
         const total = quantidadeDemanda(d);
         if (total <= 0 || !d.data_necessidade) continue;
         const caps = naviosAtivos.filter((nv) => unidadeCompativel(nv, d)).map((nv) => capacidadeNavio(nv));
-        const capMaior = caps.length > 0 ? Math.max(...caps) : 0;
+        const capMaior = caps.length > 0 ? Math.max(...caps) * (p.ocMax / 100) : 0;
         if (capMaior <= 0) return; // carga sem navio: não há plano completo
         let resto = total;
         while (resto > 1e-6) {
@@ -603,7 +753,7 @@ export function executarOtimizacao(
       const n = itens.length;
       if (n === 0 || n > 60) return;
       const maxItensViagem = n <= 12 ? 4 : n <= 24 ? 3 : 2;
-      const limPortos = Math.min(3, limitePortos(configMaxPortosPremissa, 0));
+      const limPortos = Math.min(3, maxPortosEfetivo);
       const SPREAD_MAX = antecedencia + 12; // cargas com prazos muito distantes não dividem viagem
 
       type Cand = {
@@ -614,6 +764,8 @@ export function executarOtimizacao(
         U: number;
         ocupa: number;
         custo: number;
+        /** Custo ponderado pela política do cenário (critério da busca). */
+        peso: number;
       };
       const cands: Cand[] = [];
 
@@ -636,7 +788,7 @@ export function executarOtimizacao(
         const reefer = dems.reduce((acc, d) => acc + teuReeferDemanda(d), 0);
         for (const navio of naviosAtivos) {
           if (dems.some((d) => !unidadeCompativel(navio, d))) continue;
-          if (volume > capacidadeNavio(navio) + 1e-6) continue;
+          if (volume > capacidadeNavio(navio) * (p.ocMax / 100) + 1e-6) continue;
           if (peso > (navio.capacidade_peso_t ?? Infinity) + 1e-6) continue;
           if (reefer > (navio.slots_reefer ?? Infinity) + 1e-6) continue;
           const elegivel = idxs.every((i) => {
@@ -667,8 +819,11 @@ export function executarOtimizacao(
                 U,
                 ocupa: diaDe(r.dataRetorno) - P + premissas.intervalo_minimo_dias,
                 custo: r.viagem.custos.custo_total_usd,
+                peso:
+                  r.viagem.custos.custo_total_usd *
+                  fatorPolitica(p.politica, seq.length, r.viagem.ocupacao_pct, navio.tipo),
               };
-              if (!melhor || c.custo < melhor.custo - 1e-6 || (Math.abs(c.custo - melhor.custo) < 1e-6 && c.U - c.L > melhor.U - melhor.L)) {
+              if (!melhor || c.peso < melhor.peso - 1e-6 || (Math.abs(c.peso - melhor.peso) < 1e-6 && c.U - c.L > melhor.U - melhor.L)) {
                 melhor = c;
               }
               break;
@@ -697,11 +852,11 @@ export function executarOtimizacao(
         const vol = c.itens.reduce((acc, i) => acc + itens[i].qtde, 0);
         for (const i of c.itens) {
           porItem[i].push(ci);
-          minParte[i] = Math.min(minParte[i], (c.custo * itens[i].qtde) / vol);
+          minParte[i] = Math.min(minParte[i], (c.peso * itens[i].qtde) / vol);
         }
       });
       if (minParte.some((v) => !Number.isFinite(v))) return; // alguma carga não chega no prazo
-      const custoUnit = cands.map((c) => c.custo / c.itens.reduce((acc, i) => acc + itens[i].qtde, 0));
+      const custoUnit = cands.map((c) => c.peso / c.itens.reduce((acc, i) => acc + itens[i].qtde, 0));
       for (const lista of porItem) lista.sort((a, b) => custoUnit[a] - custoUnit[b]);
 
       // Agenda de um navio: tenta encaixar as viagens por início mais cedo e por prazo
@@ -764,14 +919,14 @@ export function executarOtimizacao(
           const c = cands[ci];
           if (c.itens.some((i) => coberto[i])) continue;
           const lb = lbRestante - c.itens.reduce((acc, i) => acc + minParte[i], 0);
-          if (custo + c.custo + lb >= melhorCusto - 1e-6) continue;
+          if (custo + c.peso + lb >= melhorCusto - 1e-6) continue;
           const anterior = porNavio.get(c.navio.id) ?? [];
           const lista = [...anterior, c];
           if (!programar(lista)) continue;
           for (const i of c.itens) coberto[i] = true;
           porNavio.set(c.navio.id, lista);
           escolhidos.push(c);
-          buscar(custo + c.custo, lb);
+          buscar(custo + c.peso, lb);
           escolhidos.pop();
           porNavio.set(c.navio.id, anterior);
           for (const i of c.itens) coberto[i] = false;
@@ -1059,7 +1214,9 @@ export function executarOtimizacao(
           if (
             !escolhido ||
             atraso < escolhido.atraso ||
-            (atraso === escolhido.atraso && custoUnit < escolhido.custoUnit - 1e-9)
+            (atraso === escolhido.atraso &&
+              p.escolhaNavio !== 'fila' &&
+              custoUnit < escolhido.custoUnit - 1e-9)
           ) {
             escolhido = { navio: nav, qtde, atraso, custoUnit };
           }
@@ -1102,6 +1259,9 @@ export function executarOtimizacao(
           if (portoNovo && seq.length >= maxPortosEfetivo) continue;
           const qtde = Math.min(quantidadeDemanda(e), capMax - volume);
           if (qtde <= 0) continue;
+          // Carga que não cabe inteira fica para outra viagem: dividir aqui deixaria
+          // o restante para depois e poderia atrasá-lo.
+          if (qtde < quantidadeDemanda(e) - 1e-6) continue;
           const fr = qtde / Math.max(quantidadeDemanda(e), 1e-9);
           if (peso + pesoDemanda(e) * fr > capPeso + 1e-6) continue;
           if (reefer + teuReeferDemanda(e) * fr > slotsReefer + 1e-6) continue;
@@ -1116,7 +1276,7 @@ export function executarOtimizacao(
           if (!respeitaJanelaRessuprimento(e, novo.partida, ultimaEntregaPorto[e.porto_destino_id])) continue;
           const custoNovo = custoViagem(navio, novo.partida, novaSeq, [...itens, eq]);
           if (!Number.isFinite(custoNovo)) continue;
-          if (custoNovo - custoAtual > fatorInsercao * custoIsolado(eq)) continue;
+          if (p.insercao !== 'sempre' && custoNovo - custoAtual > fatorInsercao * custoIsolado(eq)) continue;
           embarcar(e, qtde);
           seq = novaSeq;
           ag = novo;
@@ -1272,7 +1432,9 @@ export function escolherCenarioRecomendado(cenarios: CenarioOtimizacao[]): Cenar
     const ac = c.metricas.atraso_maximo_dias ?? 0;
     const am = melhor.metricas.atraso_maximo_dias ?? 0;
     if (ac !== am) return ac < am ? c : melhor;
-    return c.metricas.custo_total_usd < melhor.metricas.custo_total_usd ? c : melhor;
+    const dc = c.metricas.custo_total_usd - melhor.metricas.custo_total_usd;
+    if (Math.abs(dc) < 1) return c.tipo === 'CUSTO_MINIMO' ? c : melhor; // empate: o de custo
+    return dc < 0 ? c : melhor;
   });
 }
 

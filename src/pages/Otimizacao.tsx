@@ -16,10 +16,10 @@ import { DEMO_LIMITE_OTIMIZACOES } from '@/lib/demoAccount';
 import { LimitePlanoAlert } from '@/components/LimitePlanoAlert';
 
 const CENARIO_INFO: Record<TipoCenario, { cor: string; descricao: string; icon: string }> = {
-  OTIMISTA: { cor: 'text-success border-success/30 bg-success/5', descricao: 'Maximiza atendimento de demanda', icon: '🚀' },
-  BASE: { cor: 'text-primary border-primary/30 bg-primary/5', descricao: 'Equilíbrio custo × cobertura', icon: '⚖️' },
-  CONSERVADOR: { cor: 'text-warning border-warning/30 bg-warning/5', descricao: 'Minimiza riscos operacionais', icon: '🛡️' },
-  CUSTO_MINIMO: { cor: 'text-accent border-accent/30 bg-accent/5', descricao: 'Foco em custo mínimo', icon: '💰' },
+  OTIMISTA: { cor: 'text-success border-success/30 bg-success/5', descricao: 'Máximo atendimento, junta portos · no prazo', icon: '🚀' },
+  BASE: { cor: 'text-primary border-primary/30 bg-primary/5', descricao: 'Equilíbrio custo × cobertura · no prazo', icon: '⚖️' },
+  CONSERVADOR: { cor: 'text-warning border-warning/30 bg-warning/5', descricao: 'Menos risco: spot, até 2 portos · no prazo', icon: '🛡️' },
+  CUSTO_MINIMO: { cor: 'text-accent border-accent/30 bg-accent/5', descricao: 'Menor custo com 100% no prazo', icon: '💰' },
 };
 
 export default function OtimizacaoPage() {
