@@ -6,6 +6,7 @@ import {
   CenarioOtimizacao 
 } from '@/lib/types';
 import { CONFIGURACAO_DEFAULT } from '@/data/index';
+import { escolherCenarioRecomendado, cenarioMenorCustoUnitario } from '@/lib/optimizer';
 import { useTenantStore } from '@/hooks/useTenant';
 import { tenantKey } from '@/lib/tenant';
 
@@ -106,10 +107,8 @@ export const useOtimizadorStore = create<OtimizadorStore>((set, get) => ({
           } else if (type === 'RESULTADO') {
             const cenarios = payload as CenarioOtimizacao[];
             
-            // Encontra o recomendado
-            const recomendado = cenarios.reduce((prev, curr) => 
-              curr.metricas.custo_total_usd < prev.metricas.custo_total_usd ? curr : prev
-            );
+            // Menor custo entre os cenários que atendem a maior parte da demanda
+            const recomendado = escolherCenarioRecomendado(cenarios);
 
             const res: ResultadoOtimizacao = {
               id: `RES-${Date.now()}`,
@@ -119,7 +118,7 @@ export const useOtimizadorStore = create<OtimizadorStore>((set, get) => ({
               cenario_recomendado: recomendado.tipo,
               status_geral: 'CONCLUIDO',
               comparativo: {
-                melhor_custo: recomendado.tipo,
+                melhor_custo: cenarioMenorCustoUnitario(cenarios).tipo,
                 melhor_demanda: cenarios.reduce((p, c) => 
                   c.metricas.demanda_atendida_pct > p.metricas.demanda_atendida_pct ? c : p
                 ).tipo,

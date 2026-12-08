@@ -56,7 +56,34 @@ export function produtosCompativeis(demandas: Demanda[]): boolean {
   return true;
 }
 
+// Cache do calado de planejamento: a mesma consulta (porto, navio, instante,
+// margens) se repete muitas vezes entre cenários e entre iterações da heurística.
+const cacheCalado = new Map<string, CaladoEfetivoPorto>();
+const CACHE_CALADO_MAX = 20_000;
+
 export function resolverCaladoPlanejamento(
+  porto: Porto,
+  caladoNavioM: number,
+  dataRefIso: string,
+  premissas: Premissas,
+  previsoes?: PrevisaoMarePorto[]
+): CaladoEfetivoPorto {
+  if (!premissas.usar_previsao_mare) {
+    return calcularCaladoPlanejamento(porto, caladoNavioM, dataRefIso, premissas, previsoes);
+  }
+  const chave = [
+    porto.id, porto.calado_max_metros, porto.profundidade_canal_m, porto.amplitude_media_m,
+    caladoNavioM, dataRefIso, premissas.margem_seguranca_mare_m, premissas.margem_meteorologica_m,
+  ].join('|');
+  const emCache = cacheCalado.get(chave);
+  if (emCache) return emCache;
+  const r = calcularCaladoPlanejamento(porto, caladoNavioM, dataRefIso, premissas, previsoes);
+  if (cacheCalado.size >= CACHE_CALADO_MAX) cacheCalado.clear();
+  cacheCalado.set(chave, r);
+  return r;
+}
+
+function calcularCaladoPlanejamento(
   porto: Porto,
   caladoNavioM: number,
   dataRefIso: string,

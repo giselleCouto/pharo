@@ -91,11 +91,55 @@ function limitePortos(max: number, cenarioMax: number): number {
 // MOTOR DE OTIMIZAÇÃO PRINCIPAL
 // ═══════════════════════════════════════════════════════════════
 
+/** Parâmetros da heurística gulosa que diferenciam os cenários. */
+export interface ParametrosCenario {
+  ocMin: number;
+  ocMax: number;
+  maxPortosCenario: number;
+  prioridadeTC: boolean;
+}
+
+/**
+ * Otimizador de Custo: roda a heurística com cada combinação de ocupação mínima e
+ * máxima, limite de portos por viagem e prioridade TC/spot, e fica com a de menor
+ * custo total entre as que atendem a maior parcela da demanda.
+ */
+function buscarCustoMinimo(
+  config: ConfiguracaoOtimizacao,
+  onProgress?: (pct: number, msg: string) => void
+): CenarioOtimizacao {
+  const inicio = Date.now();
+  const grade: ParametrosCenario[] = [];
+  for (const ocMin of [50, 60, 70, 80])
+    for (const ocMax of [95, 100])
+      for (const maxPortosCenario of [0, 2, 3])
+        for (const prioridadeTC of [true, false])
+          grade.push({ ocMin, ocMax, maxPortosCenario, prioridadeTC });
+
+  const candidatos = grade.map((params, i) => {
+    onProgress?.(
+      10 + Math.round((80 * i) / grade.length),
+      `Testando combinação ${i + 1} de ${grade.length}...`
+    );
+    return executarOtimizacao(config, 'CUSTO_MINIMO', undefined, params);
+  });
+  const escolhido = escolherCenarioRecomendado(candidatos);
+  onProgress?.(100, 'Otimização concluída!');
+  return {
+    ...escolhido,
+    metricas: { ...escolhido.metricas, tempo_execucao_ms: Date.now() - inicio },
+  };
+}
+
 export function executarOtimizacao(
   config: ConfiguracaoOtimizacao,
   tipo: TipoCenario,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  parametrosFixos?: ParametrosCenario
 ): CenarioOtimizacao {
+  if (tipo === 'CUSTO_MINIMO' && !parametrosFixos) {
+    return buscarCustoMinimo(config, onProgress);
+  }
   const inicio = Date.now();
 
   const labels: Record<TipoCenario, { label: string; descricao: string }> = {
@@ -113,7 +157,8 @@ export function executarOtimizacao(
     },
     CUSTO_MINIMO: {
       label: 'Otimizador de Custo',
-      descricao: 'Foco total em minimização de custo total operacional',
+      descricao:
+        'Menor custo total entre 48 combinações de ocupação, portos por viagem e prioridade TC/spot, sem perder cobertura de demanda',
     },
   };
 
@@ -128,17 +173,14 @@ export function executarOtimizacao(
     // Parâmetros por cenário (maxPortos=0 → sem limite)
     const configMaxPortosPremissa = premissas.max_portos_por_viagem || 0;
 
-    const params: Record<
-      TipoCenario,
-      { ocMin: number; ocMax: number; maxPortosCenario: number; prioridadeTC: boolean }
-    > = {
+    const params: Record<TipoCenario, ParametrosCenario> = {
       OTIMISTA: { ocMin: 50, ocMax: 100, maxPortosCenario: 0, prioridadeTC: true },
       BASE: { ocMin: premissas.ocupacao_minima_pct, ocMax: premissas.ocupacao_maxima_pct, maxPortosCenario: configMaxPortosPremissa, prioridadeTC: true },
       CONSERVADOR: { ocMin: 70, ocMax: 95, maxPortosCenario: 3, prioridadeTC: false },
       CUSTO_MINIMO: { ocMin: 80, ocMax: 100, maxPortosCenario: 0, prioridadeTC: true },
     };
 
-    const p = params[tipo];
+    const p = parametrosFixos ?? params[tipo];
     const maxPortosEfetivo = limitePortos(configMaxPortosPremissa, p.maxPortosCenario);
 
     onProgress?.(25, 'Analisando demandas e portos...');
@@ -154,6 +196,10 @@ export function executarOtimizacao(
 
     const viagens: Viagem[] = [];
     const demandasAtendidas = new Set<string>();
+    // Saldo ainda não embarcado de cada demanda: uma demanda embarcada só em parte
+    // continua pendente pelo restante, em vez de ser dada como atendida.
+    const qtdeRestante: Record<string, number> = {};
+    for (const d of demandas) qtdeRestante[d.id] = quantidadeDemanda(d);
     let idViagem = 1;
 
     const filaNavio = p.prioridadeTC
@@ -214,8 +260,11 @@ export function executarOtimizacao(
         teuReeferAcumulado += teuReeferDemanda(dem) * fr;
       };
 
-      for (const dem of demandasRestantes) {
-        if (demandasAtendidas.has(dem.id)) continue;
+      for (const demOriginal of demandasRestantes) {
+        if (demandasAtendidas.has(demOriginal.id)) continue;
+        const saldo = qtdeRestante[demOriginal.id] ?? quantidadeDemanda(demOriginal);
+        const dem =
+          saldo < quantidadeDemanda(demOriginal) ? fracionarDemanda(demOriginal, saldo) : demOriginal;
         // Unidade de carga precisa casar (navio TEU ↔ demanda TEU)
         if (!unidadeCompativel(navioDisp, dem)) continue;
         const portoInfo = portos.find((pt) => pt.id === dem.porto_destino_id);
@@ -232,10 +281,8 @@ export function executarOtimizacao(
           continue;
         }
 
-        const candidatas = portosViagemRaw.includes(dem.porto_destino_id)
-          ? demandasViagem
-          : [...demandasViagem, dem];
-        if (!produtosCompativeis(candidatas)) continue;
+        // A compatibilidade vale também para uma segunda demanda no mesmo porto
+        if (!produtosCompativeis([...demandasViagem, dem])) continue;
 
         const qtdeDemanda = quantidadeDemanda(dem);
 
@@ -461,7 +508,10 @@ export function executarOtimizacao(
       idViagem++;
 
       for (const dem of demandasViagem) {
-        demandasAtendidas.add(dem.id);
+        const saldo = (qtdeRestante[dem.id] ?? 0) - quantidadeDemanda(dem);
+        qtdeRestante[dem.id] = saldo;
+        // tolerância de meia unidade (m³ ou TEU) para o arredondamento do fracionamento
+        if (saldo < 0.5) demandasAtendidas.add(dem.id);
       }
 
       disponibilidadeNavios[navioDisp.id] = addDias(
@@ -566,6 +616,40 @@ export function executarOtimizacao(
 }
 
 // ═══════════════════════════════════════════════════════════════
+// CENÁRIO RECOMENDADO
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Recomenda o cenário de menor custo total entre os que atendem a maior parcela
+ * da demanda (tolerância de 0,5 ponto percentual). Cenários sem viagem nunca são
+ * recomendados: custo zero com demanda zero não é economia.
+ */
+export function escolherCenarioRecomendado(cenarios: CenarioOtimizacao[]): CenarioOtimizacao {
+  const validos = cenarios.filter(
+    (c) => c.status === 'CONCLUIDO' && c.metricas.total_viagens > 0
+  );
+  if (validos.length === 0) return cenarios[0];
+  const maiorCobertura = Math.max(...validos.map((c) => c.metricas.demanda_atendida_pct));
+  const candidatos = validos.filter(
+    (c) => c.metricas.demanda_atendida_pct >= maiorCobertura - 0.5
+  );
+  return candidatos.reduce((melhor, c) =>
+    c.metricas.custo_total_usd < melhor.metricas.custo_total_usd ? c : melhor
+  );
+}
+
+/** Menor custo por unidade entregue (m³ ou TEU) entre os cenários com viagens. */
+export function cenarioMenorCustoUnitario(cenarios: CenarioOtimizacao[]): CenarioOtimizacao {
+  const validos = cenarios.filter(
+    (c) => c.status === 'CONCLUIDO' && c.metricas.total_viagens > 0
+  );
+  if (validos.length === 0) return cenarios[0];
+  return validos.reduce((melhor, c) =>
+    c.metricas.custo_medio_por_cbm_usd < melhor.metricas.custo_medio_por_cbm_usd ? c : melhor
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════
 // ORQUESTRADOR: EXECUTA OS 4 CENÁRIOS
 // ═══════════════════════════════════════════════════════════════
 
@@ -584,15 +668,7 @@ export async function executarTodosCenarios(
     cenarios.push(cenario);
   }
 
-  const recomendado = cenarios.reduce((melhor, atual) => {
-    if (atual.status !== 'CONCLUIDO') return melhor;
-    if (melhor.status !== 'CONCLUIDO') return atual;
-    const scoreMelhor =
-      melhor.metricas.demanda_atendida_pct / (melhor.metricas.custo_total_usd / 1e6 + 1);
-    const scoreAtual =
-      atual.metricas.demanda_atendida_pct / (atual.metricas.custo_total_usd / 1e6 + 1);
-    return scoreAtual > scoreMelhor ? atual : melhor;
-  });
+  const recomendado = escolherCenarioRecomendado(cenarios);
 
   return {
     id: `OTM-${Date.now()}`,
@@ -602,9 +678,7 @@ export async function executarTodosCenarios(
     cenario_recomendado: recomendado.tipo,
     status_geral: 'CONCLUIDO',
     comparativo: {
-      melhor_custo: cenarios.reduce((p, c) => 
-        c.metricas.custo_total_usd < p.metricas.custo_total_usd ? c : p
-      ).tipo,
+      melhor_custo: cenarioMenorCustoUnitario(cenarios).tipo,
       melhor_demanda: cenarios.reduce((p, c) => 
         c.metricas.demanda_atendida_pct > p.metricas.demanda_atendida_pct ? c : p
       ).tipo,

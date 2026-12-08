@@ -32,54 +32,91 @@ const STATUS_COR = {
   bloq:     { bg: 'bg-destructive/10', border: 'border-destructive/30', text: 'text-destructive', dot: '#ef4444' },
 };
 
-// ─── Mini curva de maré SVG (24h) ────────────────────────────────────────────
+// ─── Hora de Brasília ────────────────────────────────────────────────────────
+// Todos os portos do catálogo estão em UTC−3 (sem horário de verão), o mesmo
+// fuso das Tábuas de Marés da DHN. Dias, eixo e janelas usam essa hora local.
+const FUSO = 'America/Sao_Paulo';
+const DIA_MS = 86_400_000;
+
+/** Instante (ms) da meia-noite local do dia AAAA-MM-DD. */
+function inicioDiaLocal(data: string): number {
+  return Date.parse(`${data}T00:00:00-03:00`);
+}
+
+/** Data local AAAA-MM-DD de um instante. */
+function dataLocal(d: Date): string {
+  return d.toLocaleDateString('en-CA', { timeZone: FUSO });
+}
+
+function horaLocal(ms: number): string {
+  return new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: FUSO });
+}
+
+/** Trecho de uma janela de navegação dentro de um dia local. */
+interface TrechoJanela {
+  janela: JanelaMare;
+  inicioMs: number;
+  fimMs: number;
+  horas: number;
+}
+
+function trechosDoDia(janelas: JanelaMare[], data: string): TrechoJanela[] {
+  const t0 = inicioDiaLocal(data);
+  const t1 = t0 + DIA_MS;
+  const out: TrechoJanela[] = [];
+  for (const j of janelas) {
+    const a = Math.max(Date.parse(j.inicio), t0);
+    const b = Math.min(Date.parse(j.fim), t1);
+    if (b > a) out.push({ janela: j, inicioMs: a, fimMs: b, horas: (b - a) / 3_600_000 });
+  }
+  return out;
+}
+
+// ─── Mini curva de maré SVG (24h, hora de Brasília) ──────────────────────────
 function CurvaMare({
-  pontos, janelas, caladoNavio, prof, margemSeg, margemMet, data,
+  pontos, trechos, caladoNavio, prof, margemSeg, margemMet, data,
 }: {
-  pontos: PontoMare[]; janelas: JanelaMare[];
+  pontos: PontoMare[]; trechos: TrechoJanela[];
   caladoNavio: number; prof: number; margemSeg: number; margemMet: number; data: string;
 }) {
   const W = 320, H = 80;
+  const t0 = inicioDiaLocal(data);
 
-  const pts24 = pontos.filter(p => p.dt.startsWith(data));
+  const pts24 = pontos
+    .map(p => ({ t: Date.parse(p.dt), h: p.altura_m }))
+    .filter(p => p.t >= t0 && p.t <= t0 + DIA_MS);
   if (pts24.length < 2) return <div className="h-20 flex items-center justify-center text-xs text-muted-foreground">Sem dados</div>;
 
-  const alturas = pts24.map(p => p.altura_m);
+  const alturas = pts24.map(p => p.h);
   const minH = Math.min(...alturas);
   const maxH = Math.max(...alturas);
   const rng = maxH - minH || 1;
 
-  // Escala
-  const xOf = (i: number) => (i / (pts24.length - 1)) * W;
+  // Escala: x proporcional ao horário local do dia
+  const xOfT = (t: number) => ((t - t0) / DIA_MS) * W;
   const yOf = (h: number) => H - 4 - ((h - minH) / rng) * (H - 16);
 
-  // Linha SVG
   const path = pts24
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.altura_m).toFixed(1)}`)
+    .map((p, i) => `${i === 0 ? 'M' : 'L'}${xOfT(p.t).toFixed(1)},${yOf(p.h).toFixed(1)}`)
     .join(' ');
 
-  // Calado disponível mínimo como linha horizontal
+  // Altura de maré mínima para o navio passar, como linha horizontal
   const caladoMinParaNavio = caladoNavio + margemSeg + margemMet - prof;
-  const yCalado = yOf(caladoMinParaNavio);
-
-  // Janelas coloridas do dia
-  const janelasDia = janelas.filter(j => j.data === data);
+  const yCalado = Math.min(H, Math.max(0, yOf(caladoMinParaNavio)));
 
   return (
     <svg width="100%" viewBox={`0 0 ${W} ${H}`} className="overflow-visible">
       {/* Janelas viáveis (fundo verde) */}
-      {janelasDia.map((j, i) => {
-        const inicio = new Date(j.inicio);
-        const fim    = new Date(j.fim);
-        const x1 = (inicio.getUTCHours() * 60 + inicio.getUTCMinutes()) / (24 * 60) * W;
-        const x2 = (fim.getUTCHours() * 60 + fim.getUTCMinutes()) / (24 * 60) * W;
-        return <rect key={i} x={x1} y={0} width={x2 - x1} height={H}
+      {trechos.map((tr, i) => {
+        const x1 = xOfT(tr.inicioMs);
+        const x2 = xOfT(tr.fimMs);
+        return <rect key={i} x={x1} y={0} width={Math.max(0, x2 - x1)} height={H}
           fill="#22c55e14" stroke="#22c55e30" strokeWidth={0.5} rx={2} />;
       })}
 
       {/* Área sob a curva */}
       <path
-        d={`${path} L${W},${H} L0,${H} Z`}
+        d={`${path} L${xOfT(pts24[pts24.length - 1].t).toFixed(1)},${H} L${xOfT(pts24[0].t).toFixed(1)},${H} Z`}
         fill="url(#tideGrad)" opacity={0.25}
       />
       <defs>
@@ -100,25 +137,26 @@ function CurvaMare({
       <path d={path} fill="none" stroke="#3b82f6" strokeWidth={2} strokeLinejoin="round" />
 
       {/* Marcadores preamar/baixamar */}
-      {pts24.filter((_, i) => i > 0 && i < pts24.length - 1).map((p, i) => {
-        const prev = alturas[i];
-        const next = alturas[i + 2];
-        const isPeak = p.altura_m > prev && p.altura_m > next;
-        const isVal  = p.altura_m < prev && p.altura_m < next;
+      {pts24.map((p, i) => {
+        if (i === 0 || i === pts24.length - 1) return null;
+        const prev = pts24[i - 1].h;
+        const next = pts24[i + 1].h;
+        const isPeak = p.h > prev && p.h >= next;
+        const isVal  = p.h < prev && p.h <= next;
         if (!isPeak && !isVal) return null;
         return (
           <g key={i}>
-            <circle cx={xOf(i + 1)} cy={yOf(p.altura_m)} r={3}
+            <circle cx={xOfT(p.t)} cy={yOf(p.h)} r={3}
               fill={isPeak ? '#22c55e' : '#f59e0b'} />
-            <text x={xOf(i + 1)} y={yOf(p.altura_m) + (isPeak ? -5 : 10)}
+            <text x={xOfT(p.t)} y={yOf(p.h) + (isPeak ? -5 : 10)}
               fontSize={7} fill={isPeak ? '#22c55e' : '#f59e0b'} textAnchor="middle">
-              {p.altura_m.toFixed(1)}m
+              {p.h.toFixed(1)}m {horaLocal(p.t)}
             </text>
           </g>
         );
       })}
 
-      {/* Escala de horas */}
+      {/* Escala de horas (Brasília) */}
       {[0, 6, 12, 18, 24].map(h => (
         <g key={h}>
           <line x1={(h / 24) * W} y1={H - 4} x2={(h / 24) * W} y2={H}
@@ -147,40 +185,44 @@ export function TideCalendar({
   const porto = PORTOS_MARE[portoId];
   const prof = porto?.profundidade_m ?? 12.0;
 
+  // Dias locais (Brasília) a partir da data de início
+  const primeiroDia = dataLocal(dataInicio);
+  const diasArray = useMemo(() =>
+    Array.from({ length: dias }, (_, i) => dataLocal(new Date(inicioDiaLocal(primeiroDia) + i * DIA_MS + 12 * 3_600_000))),
+    [primeiroDia, dias]
+  );
+
   useEffect(() => {
     setCarregando(true);
-    // Geração síncrona — harmônico local
-    const pts = preverMareHarmonico(portoId, dataInicio, dias);
+    // Geração síncrona — harmônico local, da meia-noite local do primeiro dia
+    const pts = preverMareHarmonico(portoId, new Date(inicioDiaLocal(primeiroDia)), dias + 1);
     const jans = calcularJanelasNavegacao(portoId, caladoNavio, pts, margemSeg, margemMet);
     setPontos(pts);
     setJanelas(jans);
     setCarregando(false);
-  }, [portoId, caladoNavio, dataInicio.toISOString(), dias, margemSeg, margemMet]);
-
-  const diasArray = useMemo(() =>
-    Array.from({ length: dias }, (_, i) => {
-      const d = new Date(dataInicio.getTime() + i * 86_400_000);
-      return d.toISOString().slice(0, 10);
-    }),
-    [dataInicio, dias]
-  );
+  }, [portoId, caladoNavio, primeiroDia, dias, margemSeg, margemMet]);
 
   const dataAtiva = diasArray[diaAtivo];
 
-  const janelasDia = useMemo(
-    () => janelas.filter(j => j.data === dataAtiva),
-    [janelas, dataAtiva]
-  );
+  const trechosAtivos = useMemo(() => trechosDoDia(janelas, dataAtiva), [janelas, dataAtiva]);
 
-  const maiorCalado = janelasDia.length
-    ? Math.max(...janelasDia.map(j => j.calado_max_disponivel_m))
+  const maiorCalado = trechosAtivos.length
+    ? Math.max(...trechosAtivos.map(t => t.janela.calado_max_disponivel_m))
     : calcularCaladoDisponivel(1.0, prof, margemSeg, margemMet);
 
+  const horasViaveis = (data: string) => trechosDoDia(janelas, data).reduce((s, t) => s + t.horas, 0);
+
   const statusDia = (data: string): 'ok' | 'restrito' | 'bloq' => {
-    const jans = janelas.filter(j => j.data === data);
-    if (!jans.length) return 'bloq';
-    const hViavel = jans.reduce((s, j) => s + j.duracao_horas, 0);
-    return hViavel >= 4 ? 'ok' : 'restrito';
+    const h = horasViaveis(data);
+    if (h <= 0) return 'bloq';
+    return h >= 4 ? 'ok' : 'restrito';
+  };
+
+  const alturasDoDia = (data: string) => {
+    const t0 = inicioDiaLocal(data);
+    return pontos
+      .filter(p => { const t = Date.parse(p.dt); return t >= t0 && t <= t0 + DIA_MS; })
+      .map(p => p.altura_m);
   };
 
   if (!porto) return (
@@ -242,7 +284,7 @@ export function TideCalendar({
                         ativo ? `${cor.bg} ${cor.border} font-bold` : 'border-border hover:border-primary/30 hover:bg-muted/30'
                       )}>
                       <span className="text-muted-foreground">
-                        {new Date(data + 'T12:00:00Z').toLocaleDateString('pt-BR', { weekday: 'short' }).toUpperCase()}
+                        {new Date(data + 'T12:00:00-03:00').toLocaleDateString('pt-BR', { weekday: 'short', timeZone: FUSO }).toUpperCase()}
                       </span>
                       <span className={cn('font-mono font-bold', ativo ? cor.text : 'text-foreground')}>
                         {data.slice(8)}
@@ -262,12 +304,13 @@ export function TideCalendar({
             {/* ── Curva de maré do dia ────────────────────────────── */}
             <div className="rounded-xl border border-border bg-muted/10 p-3">
               <div className="text-xs text-muted-foreground mb-2 font-mono">
-                {new Date(dataAtiva + 'T12:00:00Z').toLocaleDateString('pt-BR', {
-                  weekday: 'long', day: '2-digit', month: 'long',
+                {new Date(dataAtiva + 'T12:00:00-03:00').toLocaleDateString('pt-BR', {
+                  weekday: 'long', day: '2-digit', month: 'long', timeZone: FUSO,
                 })}
+                <span className="ml-2 opacity-70">· hora de Brasília</span>
               </div>
               <CurvaMare
-                pontos={pontos} janelas={janelas} caladoNavio={caladoNavio}
+                pontos={pontos} trechos={trechosAtivos} caladoNavio={caladoNavio}
                 prof={prof} margemSeg={margemSeg} margemMet={margemMet} data={dataAtiva}
               />
               <div className="flex items-center gap-3 mt-2 text-[10px]">
@@ -284,14 +327,14 @@ export function TideCalendar({
             </div>
 
             {/* ── Janelas do dia ──────────────────────────────────── */}
-            {janelasDia.length === 0 ? (
+            {trechosAtivos.length === 0 ? (
               <div className="flex items-center gap-2 p-3 rounded-lg bg-destructive/5 border border-destructive/20 text-sm text-destructive">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
                   Nenhuma janela de navegação viável neste dia para calado {caladoNavio}m.
                   Profundidade disponível máxima:{' '}
                   <strong>{calcularCaladoDisponivel(
-                    Math.max(...pontos.filter(p => p.dt.startsWith(dataAtiva)).map(p => p.altura_m), 0),
+                    Math.max(...alturasDoDia(dataAtiva), 0),
                     prof, margemSeg, margemMet
                   ).toFixed(2)}m</strong>
                 </span>
@@ -299,21 +342,21 @@ export function TideCalendar({
             ) : (
               <div className="space-y-2">
                 <div className="text-xs text-muted-foreground font-mono">
-                  {janelasDia.length} janela(s) — calado máx disponível:{' '}
+                  {trechosAtivos.length} janela(s) — calado máx disponível:{' '}
                   <strong className="text-success">{maiorCalado.toFixed(2)}m</strong>
                 </div>
-                {janelasDia.map((j, i) => (
+                {trechosAtivos.map(({ janela: j, inicioMs, fimMs, horas }, i) => (
                   <div key={i} className="flex items-center gap-3 p-2.5 rounded-lg border border-success/20 bg-success/5">
                     <CheckCircle className="w-4 h-4 text-success shrink-0" />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 text-sm font-mono">
                         <span className="text-success font-bold">
-                          {new Date(j.inicio).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })}
+                          {horaLocal(inicioMs)}
                           {' – '}
-                          {new Date(j.fim).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })}
+                          {fimMs >= inicioDiaLocal(dataAtiva) + DIA_MS ? '24:00' : horaLocal(fimMs)}
                         </span>
                         <Badge variant="outline" className="text-[10px] border-success/30 text-success px-1.5 py-0">
-                          {j.duracao_horas}h
+                          {horas.toFixed(1).replace('.0', '').replace('.', ',')}h
                         </Badge>
                       </div>
                       <div className="text-xs text-muted-foreground mt-0.5">
@@ -329,7 +372,7 @@ export function TideCalendar({
 
             {/* ── Resumo 7 dias ──────────────────────────────────── */}
             <div className="pt-2 border-t border-border">
-              <div className="text-xs text-muted-foreground mb-2">Resumo 7 dias:</div>
+              <div className="text-xs text-muted-foreground mb-2">Resumo {dias} dias:</div>
               <div className="flex gap-3 flex-wrap">
                 {['ok', 'restrito', 'bloq'].map(st => {
                   const count = diasArray.filter(d => statusDia(d) === st).length;
@@ -344,7 +387,7 @@ export function TideCalendar({
                 })}
                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border border-blue-500/20 bg-blue-500/5 text-blue-400">
                   <Clock className="w-3 h-3" />
-                  {janelas.reduce((s, j) => s + j.duracao_horas, 0).toFixed(0)}h totais viáveis
+                  {diasArray.reduce((s, d) => s + horasViaveis(d), 0).toFixed(0)}h viáveis de {dias * 24}h
                 </div>
               </div>
             </div>

@@ -434,7 +434,7 @@ function MaresTab({ config }: { config: { portos: Porto[]; premissas: { inicio_p
             🌊 Previsão de Marés por Porto
           </CardTitle>
           <CardDescription>
-            Síntese harmônica local (sem API key) com precisão ±10-20 cm. Para planejamento 2 meses à frente,
+            Síntese harmônica local (sem API key), ajustada às Tábuas de Marés da DHN de 2025: nos 10 portos do catálogo, erro de 0,4 a 5 cm nas preamares e baixa-mares. Para planejamento 2 meses à frente,
             use margem meteorológica ≥ 0.50 m para absorver surge de tempestades.
           </CardDescription>
         </CardHeader>
@@ -515,9 +515,9 @@ function MaresTab({ config }: { config: { portos: Porto[]; premissas: { inicio_p
         <CardContent>
           <div className="grid grid-cols-3 gap-3">
             {[
-              { nome: 'Síntese Harmônica Local', status: 'Ativo (padrão)', cor: 'text-success', desc: 'DHN 2026 · M2, S2, N2, K1, O1 · ±10-20 cm · Sem API key · 100% offline' },
+              { nome: 'Síntese Harmônica Local', status: 'Ativo (padrão)', cor: 'text-success', desc: 'Tábuas DHN 2025 · 53 componentes · erro de 0,4 a 5 cm nos 10 portos · Sem API key · 100% offline' },
               { nome: 'WorldTides API', status: 'Opcional', cor: 'text-blue-400', desc: 'Cobertura global · Resolução horária · Requer API key em Premissas' },
-              { nome: 'NOAA CO-OPS', status: 'Metodologia', cor: 'text-muted-foreground', desc: 'Referência técnica para validação das harmônicas locais' },
+              { nome: 'NOAA CO-OPS', status: 'Metodologia', cor: 'text-muted-foreground', desc: 'Referência de método; a validação é contra as tábuas oficiais da DHN' },
             ].map(f => (
               <div key={f.nome} className="p-3 rounded-xl border border-border bg-muted/10">
                 <div className={`text-xs font-bold mb-0.5 ${f.cor}`}>{f.status}</div>
@@ -784,7 +784,7 @@ export default function ConfiguracaoPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div>
-                  <Label className="text-xs text-muted-foreground">Porto Origem (Temadre)</Label>
+                  <Label className="text-xs text-muted-foreground">Porto de origem</Label>
                   <select
                     value={config.premissas.porto_origem_id}
                     onChange={(e) => setConfig((c) => ({ ...c, premissas: { ...c.premissas, porto_origem_id: e.target.value } }))}
@@ -904,7 +904,7 @@ export default function ConfiguracaoPage() {
                         onChange={(e) => setConfig((c) => ({ ...c, premissas: { ...c.premissas, origem_sempre_temadre: e.target.checked } }))}
                         className="w-4 h-4"
                       />
-                      <span className="text-sm text-muted-foreground">Origem sempre Temadre</span>
+                      <span className="text-sm text-muted-foreground">Origem sempre no porto de origem</span>
                     </label>
                   </div>
               </CardContent>
@@ -946,7 +946,7 @@ export default function ConfiguracaoPage() {
                     value={config.premissas.worldtides_api_key ?? ''}
                     onChange={(e) => setConfig((c) => ({ ...c, premissas: { ...c.premissas, worldtides_api_key: e.target.value } }))}
                     className="mt-1 h-9 font-mono" placeholder="sem chave = modelo harmônico local" />
-                  <p className="text-[10px] text-muted-foreground mt-0.5">Sem chave → síntese offline (±15 cm)</p>
+                  <p className="text-[10px] text-muted-foreground mt-0.5">Sem chave → síntese offline ajustada à DHN</p>
                 </div>
               </div>
               <div className="flex items-center gap-3 p-3 rounded-lg border border-blue-500/20 bg-blue-500/5">

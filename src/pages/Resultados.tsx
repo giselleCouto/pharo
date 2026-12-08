@@ -12,7 +12,7 @@ import {
   BarChart3, Download, Ship, MapPin, Package, TrendingDown,
   CheckCircle, Star, Navigation, Clock, Anchor, Copy, Check, Compass
 } from 'lucide-react';
-import { cn, formatarUsd, formatarBrl, formatarCbm, formatarPct, formatarNm, formatarData } from '@/lib/utils';
+import { cn, formatarUsd, formatarUsdUnitario, formatarBrl, formatarCbm, formatarPct, formatarNm, formatarData } from '@/lib/utils';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { gerarJsonSaida } from '@/lib/optimizer';
 import GanttChart from '@/components/GanttChart';
@@ -273,7 +273,7 @@ function TabelaViagens({ viagens }: { viagens: Viagem[] }) {
                     </div>
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-muted-foreground">Custo/CBM</span>
-                      <span className="text-xs font-mono text-muted-foreground">{formatarUsd(viagem.custos.custo_por_cbm_usd)}</span>
+                      <span className="text-xs font-mono text-muted-foreground">{formatarUsdUnitario(viagem.custos.custo_por_cbm_usd)}</span>
                     </div>
                     <Separator className="my-1" />
                     <div className="flex items-center justify-between">
@@ -493,7 +493,7 @@ export default function ResultadosPage() {
                 {[
                   { label: 'Custo Total USD', value: formatarUsd(cenarioSelecionado.metricas.custo_total_usd), icon: TrendingDown, color: 'text-primary' },
                   { label: 'Custo Total BRL', value: formatarBrl(cenarioSelecionado.metricas.custo_total_brl), icon: TrendingDown, color: 'text-accent' },
-                  { label: 'Custo/CBM', value: formatarUsd(cenarioSelecionado.metricas.custo_medio_por_cbm_usd), icon: Package, color: 'text-warning' },
+                  { label: 'Custo/CBM', value: formatarUsdUnitario(cenarioSelecionado.metricas.custo_medio_por_cbm_usd), icon: Package, color: 'text-warning' },
                   { label: 'Vol. Entregue', value: formatarCbm(cenarioSelecionado.metricas.volume_total_entregue_cbm), icon: Ship, color: 'text-success' },
                 ].map((kpi) => (
                   <Card key={kpi.label} className="border-border bg-card">
@@ -537,7 +537,7 @@ export default function ResultadosPage() {
                             <td className="py-2 font-mono text-warning pr-4">{formatarUsd(v.custos.custo_bunker_usd)}</td>
                             <td className="py-2 font-mono text-accent pr-4">{formatarUsd(v.custos.despesas_portuarias_usd)}</td>
                             <td className="py-2 font-mono font-bold text-primary pr-4">{formatarUsd(v.custos.custo_total_usd)}</td>
-                            <td className="py-2 font-mono text-muted-foreground">{formatarUsd(v.custos.custo_por_cbm_usd)}</td>
+                            <td className="py-2 font-mono text-muted-foreground">{formatarUsdUnitario(v.custos.custo_por_cbm_usd)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -557,7 +557,7 @@ export default function ResultadosPage() {
                             {formatarUsd(cenarioSelecionado.metricas.custo_total_usd)}
                           </td>
                           <td className="py-2 font-mono text-muted-foreground">
-                            {formatarUsd(cenarioSelecionado.metricas.custo_medio_por_cbm_usd)}
+                            {formatarUsdUnitario(cenarioSelecionado.metricas.custo_medio_por_cbm_usd)}
                           </td>
                         </tr>
                       </tfoot>
@@ -598,7 +598,7 @@ export default function ResultadosPage() {
                         { label: 'Demanda (%)', key: (c: CenarioOtimizacao) => formatarPct(c.metricas.demanda_atendida_pct) },
                         { label: 'Viagens', key: (c: CenarioOtimizacao) => c.metricas.total_viagens.toString() },
                         { label: 'Ocupação', key: (c: CenarioOtimizacao) => formatarPct(c.metricas.ocupacao_media_pct) },
-                        { label: 'Custo/CBM', key: (c: CenarioOtimizacao) => formatarUsd(c.metricas.custo_medio_por_cbm_usd) },
+                        { label: 'Custo/CBM', key: (c: CenarioOtimizacao) => formatarUsdUnitario(c.metricas.custo_medio_por_cbm_usd) },
                         { label: 'Vol. Entregue', key: (c: CenarioOtimizacao) => formatarCbm(c.metricas.volume_total_entregue_cbm) },
                         { label: 'Navios TC', key: (c: CenarioOtimizacao) => c.metricas.total_navios_tc_usados.toString() },
                         { label: 'Navios SPOT', key: (c: CenarioOtimizacao) => c.metricas.total_navios_spot_usados.toString() },
@@ -660,25 +660,45 @@ function MaresResultados({
   viagens,
   configuracao,
 }: {
-  viagens: { paradas: { porto_id: string; data_chegada: string }[] }[];
-  configuracao: { portos: { id: string; nome: string; codigo: string; calado_max_metros: number }[]; premissas: { inicio_periodo?: string; margem_seguranca_mare_m?: number; margem_meteorologica_m?: number } };
+  viagens: { navio_id: string; data_partida: string; paradas: { porto_id: string; data_chegada: string }[] }[];
+  configuracao: {
+    portos: { id: string; nome: string; codigo: string; calado_max_metros: number }[];
+    navios: { id: string; calado_carregado_metros: number }[];
+    premissas: { porto_origem_id?: string; inicio_periodo?: string; margem_seguranca_mare_m?: number; margem_meteorologica_m?: number };
+  };
 }) {
+  // Porto de origem primeiro (onde os navios saem carregados), depois os destinos
+  const origemId = configuracao.premissas?.porto_origem_id;
   const portoIds = useMemo(() => {
     const ids = new Set<string>();
+    if (origemId) ids.add(origemId);
     for (const v of viagens) for (const p of v.paradas) ids.add(p.porto_id);
     return Array.from(ids);
-  }, [viagens]);
+  }, [viagens, origemId]);
 
   const [portoSel, setPortoSel] = useState<string>(portoIds[0] ?? 'TEMADRE');
 
-  // Calado máx do navio da viagem que visita esse porto
+  // Calado carregado do navio mais fundo que opera em cada porto neste cenário
+  // (na origem, o mais fundo que sai carregado). Sem viagem: calado máx do porto.
   const caladoPorPorto = useMemo(() => {
     const m: Record<string, number> = {};
     for (const porto of configuracao.portos) {
       m[porto.id] = porto.calado_max_metros ?? 14.0;
     }
-    return m;
-  }, [configuracao.portos]);
+    const caladoNavio = (id: string) =>
+      configuracao.navios?.find((n) => n.id === id)?.calado_carregado_metros;
+    const maisFundo: Record<string, number> = {};
+    for (const v of viagens) {
+      const c = caladoNavio(v.navio_id);
+      if (c == null) continue;
+      const portosDaViagem = [origemId, ...v.paradas.map((p) => p.porto_id)];
+      for (const pid of portosDaViagem) {
+        if (!pid) continue;
+        maisFundo[pid] = Math.max(maisFundo[pid] ?? 0, c);
+      }
+    }
+    return { ...m, ...maisFundo };
+  }, [configuracao.portos, configuracao.navios, viagens, origemId]);
 
   const caladoNavio = caladoPorPorto[portoSel] ?? 14.0;
 
@@ -689,11 +709,16 @@ function MaresResultados({
   }, [configuracao.premissas]);
 
   // Chegadas nesse porto (para marcar no calendário)
+  const ehOrigem = portoSel === origemId;
   const chegadasNoPorto = useMemo(() => {
+    if (portoSel === origemId) {
+      // Na origem, o que importa é a saída carregada
+      return viagens.map(v => new Date(v.data_partida));
+    }
     return viagens
       .flatMap(v => v.paradas.filter(p => p.porto_id === portoSel))
       .map(p => new Date(p.data_chegada));
-  }, [viagens, portoSel]);
+  }, [viagens, portoSel, origemId]);
 
   return (
     <div className="space-y-4">
@@ -728,7 +753,7 @@ function MaresResultados({
           {chegadasNoPorto.length > 0 && (
             <div className="p-3 rounded-lg border border-primary/20 bg-primary/5 text-sm">
               <div className="font-medium mb-1.5 text-primary">
-                🚢 Chegadas planejadas neste porto ({chegadasNoPorto.length}):
+                🚢 {ehOrigem ? 'Saídas carregadas planejadas (porto de origem)' : 'Chegadas planejadas neste porto'} ({chegadasNoPorto.length}):
               </div>
               <div className="flex flex-wrap gap-2">
                 {chegadasNoPorto.map((d, i) => (
