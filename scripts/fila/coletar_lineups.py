@@ -237,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", type=dt.date.fromisoformat, help="data a registrar (padrão: hoje)")
     parser.add_argument("--fonte", choices=sorted(FONTES), action="append")
     args = parser.parse_args(argv)
+    # Com -I o Python ignora PYTHONIOENCODING; o log redirecionado sai em UTF-8 assim mesmo.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
 
     hoje = args.data or agora().date()
     destino: Path = args.destino.resolve()
