@@ -425,7 +425,7 @@ export function executarOtimizacao(
   try {
     onProgress?.(10, 'Inicializando motor de otimização...');
 
-    const { portos, matriz_distancias, navios, demandas, premissas, previsoes_mare } = config;
+    const { portos, matriz_distancias, navios, demandas, premissas, previsoes_mare, restricoes_autoridade } = config;
     const naviosAtivos = navios.filter((n) => n.ativo);
     const naviosTC = naviosAtivos.filter((n) => n.tipo === 'TC');
     const naviosSPOT = naviosAtivos.filter((n) => n.tipo === 'SPOT');
@@ -510,7 +510,8 @@ export function executarOtimizacao(
           navio.calado_carregado_metros,
           dataChegada,
           premissas,
-          previsoes_mare
+          previsoes_mare,
+          restricoes_autoridade
         );
 
         const demandasPorto = demandasViagem.filter(
@@ -793,7 +794,7 @@ export function executarOtimizacao(
           if (reefer > (navio.slots_reefer ?? Infinity) + 1e-6) continue;
           const elegivel = idxs.every((i) => {
             const pinfo = portos.find((pt) => pt.id === itens[i].porto);
-            return !!pinfo && navioElegivelParaPorto(navio, pinfo, `${isoDe(itens[i].dl)}T12:00`, premissas, previsoes_mare);
+            return !!pinfo && navioElegivelParaPorto(navio, pinfo, `${isoDe(itens[i].dl)}T12:00`, premissas, previsoes_mare, restricoes_autoridade);
           });
           if (!elegivel) continue;
           let melhor: Cand | null = null;
@@ -1019,7 +1020,7 @@ export function executarOtimizacao(
 
         const refMare = `${dem.data_necessidade}T12:00`;
         if (
-          !navioElegivelParaPorto(navioDisp, portoInfo, refMare, premissas, previsoes_mare)
+          !navioElegivelParaPorto(navioDisp, portoInfo, refMare, premissas, previsoes_mare, restricoes_autoridade)
         ) {
           continue;
         }
@@ -1198,7 +1199,7 @@ export function executarOtimizacao(
         for (const nav of filaNavio) {
           if (disponibilidadeNavios[nav.id] > premissas.fim_periodo) continue;
           if (!unidadeCompativel(nav, alvo)) continue;
-          if (!navioElegivelParaPorto(nav, portoAlvo, `${alvo.data_necessidade}T12:00`, premissas, previsoes_mare)) continue;
+          if (!navioElegivelParaPorto(nav, portoAlvo, `${alvo.data_necessidade}T12:00`, premissas, previsoes_mare, restricoes_autoridade)) continue;
           const qtde = Math.min(quantidadeDemanda(alvo), capacidadeNavio(nav) * (p.ocMax / 100));
           if (qtde <= 0) continue;
           const fr = qtde / Math.max(quantidadeDemanda(alvo), 1e-9);
@@ -1253,7 +1254,7 @@ export function executarOtimizacao(
           if (!unidadeCompativel(navio, e)) continue;
           const pinfo = portos.find((pt) => pt.id === e.porto_destino_id);
           if (!pinfo) continue;
-          if (!navioElegivelParaPorto(navio, pinfo, `${e.data_necessidade}T12:00`, premissas, previsoes_mare)) continue;
+          if (!navioElegivelParaPorto(navio, pinfo, `${e.data_necessidade}T12:00`, premissas, previsoes_mare, restricoes_autoridade)) continue;
           if (!produtosCompativeis([...itens, e])) continue;
           const portoNovo = !seq.includes(e.porto_destino_id);
           if (portoNovo && seq.length >= maxPortosEfetivo) continue;

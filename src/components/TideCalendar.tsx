@@ -7,12 +7,14 @@ import { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Waves, AlertTriangle, CheckCircle, Clock, ChevronLeft, ChevronRight, Anchor } from 'lucide-react';
+import { Waves, AlertTriangle, CheckCircle, Clock, ChevronLeft, ChevronRight, Anchor, ShieldAlert, PackagePlus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   preverMareHarmonico, calcularJanelasNavegacao, calcularCaladoDisponivel,
-  PORTOS_MARE,
+  PORTOS_MARE, temAcessoRestrito, resolverAcessoNaData, restricoesVigentes,
+  type AcessoPorto,
 } from '@/lib/tideEngine';
+import { cargaRecuperavelPorJanela, formatarCarga, type FatorCarga, type JanelaComCarga } from '@/lib/cargaRecuperavel';
 import type { PontoMare, JanelaMare } from '@/lib/types';
 
 interface TideCalendarProps {
@@ -22,6 +24,12 @@ interface TideCalendarProps {
   dias?: number;
   margemSeg?: number;
   margemMet?: number;
+  /** Trechos do acesso e regras da autoridade marítima (folga sob a quilha, vigência). */
+  acesso?: AcessoPorto;
+  /** Carga por cm de calado do navio: liga a camada "carga recuperável". */
+  fatorCarga?: FatorCarga;
+  /** Calado máximo do porto (catálogo): limita o calado usado na carga recuperável. */
+  caladoMaxPorto?: number;
   className?: string;
 }
 
@@ -74,10 +82,10 @@ function trechosDoDia(janelas: JanelaMare[], data: string): TrechoJanela[] {
 
 // ─── Mini curva de maré SVG (24h, hora de Brasília) ──────────────────────────
 function CurvaMare({
-  pontos, trechos, caladoNavio, prof, margemSeg, margemMet, data,
+  pontos, trechos, caladoNavio, alturaMinNavio, data,
 }: {
   pontos: PontoMare[]; trechos: TrechoJanela[];
-  caladoNavio: number; prof: number; margemSeg: number; margemMet: number; data: string;
+  caladoNavio: number; alturaMinNavio: number; data: string;
 }) {
   const W = 320, H = 80;
   const t0 = inicioDiaLocal(data);
@@ -101,8 +109,7 @@ function CurvaMare({
     .join(' ');
 
   // Altura de maré mínima para o navio passar, como linha horizontal
-  const caladoMinParaNavio = caladoNavio + margemSeg + margemMet - prof;
-  const yCalado = Math.min(H, Math.max(0, yOf(caladoMinParaNavio)));
+  const yCalado = Math.min(H, Math.max(0, yOf(alturaMinNavio)));
 
   return (
     <svg width="100%" viewBox={`0 0 ${W} ${H}`} className="overflow-visible">
@@ -175,7 +182,7 @@ function CurvaMare({
 // ─── Componente principal ────────────────────────────────────────────────────
 export function TideCalendar({
   portoId, caladoNavio, dataInicio, dias = 7,
-  margemSeg = 0.50, margemMet = 0.50, className,
+  margemSeg = 0.50, margemMet = 0.50, acesso, fatorCarga, caladoMaxPorto, className,
 }: TideCalendarProps) {
   const [pontos, setPontos] = useState<PontoMare[]>([]);
   const [janelas, setJanelas] = useState<JanelaMare[]>([]);
@@ -196,19 +203,51 @@ export function TideCalendar({
     setCarregando(true);
     // Geração síncrona — harmônico local, da meia-noite local do primeiro dia
     const pts = preverMareHarmonico(portoId, new Date(inicioDiaLocal(primeiroDia)), dias + 1);
-    const jans = calcularJanelasNavegacao(portoId, caladoNavio, pts, margemSeg, margemMet);
+    const jans = calcularJanelasNavegacao(portoId, caladoNavio, pts, margemSeg, margemMet, acesso);
     setPontos(pts);
     setJanelas(jans);
     setCarregando(false);
-  }, [portoId, caladoNavio, primeiroDia, dias, margemSeg, margemMet]);
+  }, [portoId, caladoNavio, primeiroDia, dias, margemSeg, margemMet, acesso]);
 
   const dataAtiva = diasArray[diaAtivo];
 
   const trechosAtivos = useMemo(() => trechosDoDia(janelas, dataAtiva), [janelas, dataAtiva]);
 
+  // ── Restrição da autoridade no dia ativo ────────────────────────────────
+  const restrito = temAcessoRestrito(portoId, acesso);
+  const acessoDia = useMemo(
+    () => restrito ? resolverAcessoNaData(portoId, dataAtiva, acesso, margemSeg, margemMet) : null,
+    [restrito, portoId, dataAtiva, acesso, margemSeg, margemMet],
+  );
+  const regrasDia = useMemo(
+    () => restrito ? restricoesVigentes(portoId, acesso?.restricoes, dataAtiva) : [],
+    [restrito, portoId, acesso, dataAtiva],
+  );
+  const limitanteDia = acessoDia
+    ? acessoDia.parcelas.reduce((a, b) => (b.base_m < a.base_m ? b : a))
+    : null;
+  // Altura de maré mínima para o navio passar (no trecho mais exigente)
+  const alturaMinNavio = limitanteDia
+    ? caladoNavio - limitanteDia.base_m
+    : caladoNavio + margemSeg + margemMet - prof;
+  const caladoComMare = (altura: number) => limitanteDia
+    ? +(limitanteDia.base_m + altura).toFixed(2)
+    : calcularCaladoDisponivel(altura, prof, margemSeg, margemMet);
+
+  // ── Carga recuperável: cm a mais que o pior dia da semana (seg–dom) ──────
+  // Só com acesso restrito (trechos ou regra da autoridade); por pedaço de janela
+  // em cada dia local; nada se o navio cabe em todas as horas do período.
+  const cargaPorJanela = useMemo(() => {
+    const m = new Map<string, JanelaComCarga>();
+    if (!fatorCarga || !restrito || !janelas.length) return m;
+    const r = cargaRecuperavelPorJanela(portoId, janelas, pontos, { acesso, margemSeg, margemMet, fator: fatorCarga, caladoMaxPorto });
+    for (const c of r.linhas) m.set(`${c.janela.inicio}|${c.data}`, c);
+    return m;
+  }, [fatorCarga, restrito, janelas, pontos, portoId, acesso, margemSeg, margemMet, caladoMaxPorto]);
+
   const maiorCalado = trechosAtivos.length
     ? Math.max(...trechosAtivos.map(t => t.janela.calado_max_disponivel_m))
-    : calcularCaladoDisponivel(1.0, prof, margemSeg, margemMet);
+    : caladoComMare(1.0);
 
   const horasViaveis = (data: string) => trechosDoDia(janelas, data).reduce((s, t) => s + t.horas, 0);
 
@@ -250,11 +289,42 @@ export function TideCalendar({
         </CardTitle>
         <div className="text-xs text-muted-foreground mt-0.5">
           Calado do navio: <strong>{caladoNavio}m</strong> ·
-          Profundidade canal: <strong>{prof}m</strong> ·
-          Margem segurança: <strong>{margemSeg}m</strong> ·
-          Margem meteorológica: <strong>{margemMet}m</strong>
+          {limitanteDia ? (
+            <> Trecho limitante: <strong>{limitanteDia.trecho_nome} {limitanteDia.profundidade_m.toFixed(2)}m</strong> ·
+              Folga sob a quilha: <strong>{limitanteDia.folga_m.toFixed(2)}m</strong> ·</>
+          ) : (
+            <> Profundidade canal: <strong>{prof}m</strong> ·
+              Margem segurança: <strong>{margemSeg}m</strong> ·</>
+          )}
+          {' '}Margem meteorológica: <strong>{margemMet}m</strong>
           <span className="ml-2 text-blue-400">(planejamento 2 meses à frente)</span>
         </div>
+        {acessoDia && (
+          <div className="mt-2 p-2.5 rounded-lg border border-amber-500/25 bg-amber-500/5 text-[11px] space-y-1">
+            <div className="flex items-center gap-1.5 font-semibold text-amber-500">
+              <ShieldAlert className="w-3.5 h-3.5" />
+              Restrição da autoridade em {new Date(dataAtiva + 'T12:00:00-03:00').toLocaleDateString('pt-BR', { timeZone: FUSO })}
+              {regrasDia.some(r => r.so_mare_enchente) && (
+                <Badge variant="outline" className="text-[9px] border-amber-500/30 text-amber-500 px-1.5 py-0 ml-1">só na enchente</Badge>
+              )}
+              {regrasDia.some(r => r.conferir_na_npcp) && (
+                <Badge variant="outline" className="text-[9px] border-destructive/40 text-destructive px-1.5 py-0 ml-1">conferir na NPCP</Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-muted-foreground">
+              {acessoDia.parcelas.map(p => (
+                <span key={p.trecho_id} className={p === limitanteDia ? 'text-foreground font-bold' : ''}>
+                  {p.trecho_nome}: {p.profundidade_m.toFixed(2)} − {p.folga_m.toFixed(2)}
+                </span>
+              ))}
+            </div>
+            {regrasDia.length > 0 ? (
+              <div className="text-muted-foreground">Fonte: {regrasDia.map(r => r.fonte).join(' · ')}</div>
+            ) : (
+              <div className="text-muted-foreground">Nenhuma regra em vigor neste dia: vale a margem de segurança global.</div>
+            )}
+          </div>
+        )}
       </CardHeader>
 
       <CardContent className="space-y-4">
@@ -311,7 +381,7 @@ export function TideCalendar({
               </div>
               <CurvaMare
                 pontos={pontos} trechos={trechosAtivos} caladoNavio={caladoNavio}
-                prof={prof} margemSeg={margemSeg} margemMet={margemMet} data={dataAtiva}
+                alturaMinNavio={alturaMinNavio} data={dataAtiva}
               />
               <div className="flex items-center gap-3 mt-2 text-[10px]">
                 <span className="flex items-center gap-1">
@@ -333,10 +403,7 @@ export function TideCalendar({
                 <span>
                   Nenhuma janela de navegação viável neste dia para calado {caladoNavio}m.
                   Profundidade disponível máxima:{' '}
-                  <strong>{calcularCaladoDisponivel(
-                    Math.max(...alturasDoDia(dataAtiva), 0),
-                    prof, margemSeg, margemMet
-                  ).toFixed(2)}m</strong>
+                  <strong>{caladoComMare(Math.max(...alturasDoDia(dataAtiva), 0)).toFixed(2)}m</strong>
                 </span>
               </div>
             ) : (
@@ -362,7 +429,24 @@ export function TideCalendar({
                       <div className="text-xs text-muted-foreground mt-0.5">
                         Maré: {j.altura_mare_min_m.toFixed(2)}m – {j.altura_mare_max_m.toFixed(2)}m ·
                         Calado máx: <strong>{j.calado_max_disponivel_m.toFixed(2)}m</strong>
+                        {j.trecho_limitante && (
+                          <> · {j.trecho_limitante}, folga {j.folga_aplicada_m?.toFixed(2)}m</>
+                        )}
                       </div>
+                      {fatorCarga && (cargaPorJanela.get(`${j.inicio}|${dataAtiva}`)?.cm_a_mais ?? 0) > 0 && (() => {
+                        const c = cargaPorJanela.get(`${j.inicio}|${dataAtiva}`)!;
+                        return (
+                          <div className="flex items-center gap-1.5 text-xs mt-1 text-blue-400">
+                            <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              <strong>+{c.cm_a_mais} cm</strong> sobre o pior dia da semana
+                              ({new Date(c.pior_dia_semana + 'T12:00:00-03:00').toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: FUSO })},{' '}
+                              {c.pior_calado_semana_m.toFixed(2)}m)
+                              {' → '}<strong>≈ {formatarCarga(c.carga_a_mais ?? 0, fatorCarga)}</strong> a mais
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     <Anchor className="w-3.5 h-3.5 text-success/50" />
                   </div>

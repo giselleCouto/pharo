@@ -13,7 +13,7 @@
  *    (surge ±0,3 m). Use margem_meteorologica_m ≥ 0.5 m para planejo antecipado.
  */
 
-import type { JanelaMare, ValidacaoCalado, RestricoesMare, PontoMare, Porto, FonteCaladoMare } from './types';
+import type { JanelaMare, ValidacaoCalado, RestricoesMare, PontoMare, Porto, FonteCaladoMare, TrechoAcesso, RestricaoAutoridade } from './types';
 import { FREQ_RAD_H, HARMONICAS_DHN, NIVEL_MEDIO_M, type Harmonica } from './mareHarmonicas';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -218,6 +218,148 @@ export function calcularCaladoDisponivel(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// RESTRIÇÕES DA AUTORIDADE MARÍTIMA — profundidade por trecho e folga com vigência
+//
+//   calado possível(h) = min sobre os trechos de [ profundidade + maré(h) + offset
+//                                                  − folga vigente(trecho, data)
+//                                                  − margem meteorológica ]
+//   folga vigente = a maior folga das regras em vigor naquela data (hora de Brasília)
+//                   que cobrem o trecho, nunca menor que a margem de segurança global
+//                   (uma regra mais branda não afrouxa a margem); sem regra, a margem.
+//
+//   Sem trechos e sem regra para o porto, a conta é exatamente a de sempre
+//   (profundidade única do catálogo + maré − margem de segurança − margem met.).
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Trechos e regras da autoridade para um porto (tudo opcional). */
+export interface AcessoPorto {
+  trechos?: TrechoAcesso[];
+  restricoes?: RestricaoAutoridade[];
+}
+
+const TRES_HORAS_MS = 3 * 3_600_000;
+
+/** Data local (Brasília, UTC−3, sem horário de verão) AAAA-MM-DD de um instante. */
+export function dataLocalBrasilia(ms: number): string {
+  return new Date(ms - TRES_HORAS_MS).toISOString().slice(0, 10);
+}
+
+/** Regras do porto em vigor na data local AAAA-MM-DD. */
+export function restricoesVigentes(
+  portoId: string,
+  restricoes: RestricaoAutoridade[] | undefined,
+  data: string,
+): RestricaoAutoridade[] {
+  if (!restricoes?.length) return [];
+  return restricoes.filter(r =>
+    r.porto_id === portoId &&
+    r.vigencia_inicio <= data &&
+    (!r.vigencia_fim || data <= r.vigencia_fim),
+  );
+}
+
+/** Indica se há algo cadastrado (trechos ou regra) que mude a conta do porto. */
+export function temAcessoRestrito(portoId: string, acesso?: AcessoPorto): boolean {
+  if (!acesso) return false;
+  if (acesso.trechos?.length) return true;
+  return !!acesso.restricoes?.some(r => r.porto_id === portoId);
+}
+
+export interface ParcelaTrecho {
+  trecho_id: string;
+  trecho_nome: string;
+  profundidade_m: number;
+  folga_m: number;
+  /** Profundidade − folga − margem met. + offset: soma-se à maré para dar o calado. */
+  base_m: number;
+}
+
+export interface AcessoNaData {
+  parcelas: ParcelaTrecho[];
+  so_mare_enchente: boolean;
+}
+
+/**
+ * Resolve, para uma data local, a profundidade e a folga de cada trecho do porto.
+ * Sem trechos cadastrados, o porto é um trecho único com a profundidade do catálogo.
+ */
+export function resolverAcessoNaData(
+  portoId: string,
+  data: string,
+  acesso: AcessoPorto | undefined,
+  margemSeg: number,
+  margemMet: number,
+  offsetLocal = 0,
+): AcessoNaData {
+  const profCatalogo = PORTOS_MARE[portoId]?.profundidade_m ?? 12.0;
+  const trechos: TrechoAcesso[] = acesso?.trechos?.length
+    ? acesso.trechos
+    : [{ id: 'porto', nome: 'Acesso', profundidade_m: profCatalogo }];
+  const vigentes = restricoesVigentes(portoId, acesso?.restricoes, data);
+  const parcelas = trechos.map(t => {
+    const cobrem = vigentes.filter(r => !r.trechos?.length || r.trechos.includes(t.id) || t.id === 'porto');
+    // A regra só aperta: folga menor que a margem de segurança das premissas não a afrouxa.
+    const folga = cobrem.length ? Math.max(margemSeg, ...cobrem.map(r => r.folga_quilha_m)) : margemSeg;
+    return {
+      trecho_id: t.id,
+      trecho_nome: t.nome,
+      profundidade_m: t.profundidade_m,
+      folga_m: folga,
+      base_m: t.profundidade_m + offsetLocal - folga - margemMet,
+    };
+  });
+  return { parcelas, so_mare_enchente: vigentes.some(r => r.so_mare_enchente) };
+}
+
+/** Calado possível com a maré dada: o menor entre os trechos, e o trecho que limita. */
+export function caladoPossivelTrechos(
+  alturaMare: number,
+  acessoNaData: AcessoNaData,
+): { calado_m: number; limitante: ParcelaTrecho } {
+  let limitante = acessoNaData.parcelas[0];
+  for (const p of acessoNaData.parcelas) if (p.base_m < limitante.base_m) limitante = p;
+  return { calado_m: +(limitante.base_m + alturaMare).toFixed(2), limitante };
+}
+
+/** Maré subindo no ponto i (diferença central; nas pontas, lateral). */
+function mareEnchendo(pontos: PontoMare[], i: number): boolean {
+  const a = pontos[Math.max(0, i - 1)].altura_m;
+  const b = pontos[Math.min(pontos.length - 1, i + 1)].altura_m;
+  return b > a;
+}
+
+/**
+ * Calado possível em cada ponto da série, já com trechos, folga vigente na data
+ * de cada ponto e o filtro de enchente. Pontos de vazante sob regra "só na
+ * enchente" ficam com `bloqueado_enchente = true`.
+ */
+export function caladoPossivelSerie(
+  portoId: string,
+  pontos: PontoMare[],
+  acesso: AcessoPorto | undefined,
+  margemSeg = 0.50,
+  margemMet = 0.30,
+  offsetLocal = 0,
+): { calado_m: number; limitante: ParcelaTrecho; so_mare_enchente: boolean; bloqueado_enchente: boolean }[] {
+  const porData = new Map<string, AcessoNaData>();
+  return pontos.map((pt, i) => {
+    const data = dataLocalBrasilia(Date.parse(pt.dt));
+    let a = porData.get(data);
+    if (!a) {
+      a = resolverAcessoNaData(portoId, data, acesso, margemSeg, margemMet, offsetLocal);
+      porData.set(data, a);
+    }
+    const { calado_m, limitante } = caladoPossivelTrechos(pt.altura_m, a);
+    return {
+      calado_m,
+      limitante,
+      so_mare_enchente: a.so_mare_enchente,
+      bloqueado_enchente: a.so_mare_enchente && !mareEnchendo(pontos, i),
+    };
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // JANELAS DE NAVEGAÇÃO
 // ─────────────────────────────────────────────────────────────────────────────
 export function calcularJanelasNavegacao(
@@ -226,40 +368,62 @@ export function calcularJanelasNavegacao(
   pontos: PontoMare[],
   margemSeg = 0.50,
   margemMet = 0.30,
+  acesso?: AcessoPorto,
 ): JanelaMare[] {
   const porto = PORTOS_MARE[portoId];
   const prof = porto?.profundidade_m ?? 12.0;
   const restricaoNoturna = porto?.restricao_noturna ?? false;
   const janelas: JanelaMare[] = [];
-  let janelaAtual: PontoMare[] = [];
+  let janelaAtual: number[] = [];
 
-  const fechar = (pts: PontoMare[]) => {
-    if (pts.length < 2) return;
+  // Com trechos ou regra da autoridade: calado por trecho, folga na data e enchente.
+  const serie = temAcessoRestrito(portoId, acesso)
+    ? caladoPossivelSerie(portoId, pontos, acesso, margemSeg, margemMet)
+    : null;
+  const caladoEm = (i: number) =>
+    serie ? serie[i].calado_m : calcularCaladoDisponivel(pontos[i].altura_m, prof, margemSeg, margemMet);
+
+  const fechar = (idx: number[]) => {
+    if (idx.length < 2) return;
+    const pts = idx.map(i => pontos[i]);
     const alturas = pts.map(p => p.altura_m);
     const dur = (new Date(pts[pts.length-1].dt).getTime() - new Date(pts[0].dt).getTime()) / 3_600_000;
-    janelas.push({
+    // Ponto de maior calado da janela (a preamar, ou o fim da enchente)
+    let iMax = idx[0];
+    for (const i of idx) if (caladoEm(i) > caladoEm(iMax)) iMax = i;
+    const janela: JanelaMare = {
       porto_id: portoId,
       data: pts[0].dt.slice(0, 10),
       inicio: pts[0].dt,
       fim: pts[pts.length - 1].dt,
-      calado_max_disponivel_m: calcularCaladoDisponivel(Math.max(...alturas), prof, margemSeg, margemMet),
+      calado_max_disponivel_m: serie
+        ? caladoEm(iMax)
+        : calcularCaladoDisponivel(Math.max(...alturas), prof, margemSeg, margemMet),
       altura_mare_min_m: +Math.min(...alturas).toFixed(2),
       altura_mare_max_m: +Math.max(...alturas).toFixed(2),
       duracao_horas: +dur.toFixed(1),
       viavel: true,
       restricao_noturna_bloqueada: false,
-    });
+    };
+    if (serie) {
+      janela.trecho_limitante = serie[iMax].limitante.trecho_nome;
+      janela.folga_aplicada_m = serie[iMax].limitante.folga_m;
+      if (serie[iMax].so_mare_enchente) janela.so_mare_enchente = true;
+    }
+    janelas.push(janela);
   };
 
-  for (const pt of pontos) {
-    const cDisp = calcularCaladoDisponivel(pt.altura_m, prof, margemSeg, margemMet);
+  for (let i = 0; i < pontos.length; i++) {
+    const pt = pontos[i];
+    const cDisp = caladoEm(i);
     const hora = new Date(pt.dt).getUTCHours();
     const noturno = hora < 6 || hora >= 18;
     const bloqueioNoturno = restricaoNoturna && noturno && caladonavio > 13.0;
-    const ok = cDisp >= caladonavio && !bloqueioNoturno;
+    const bloqueioEnchente = serie ? serie[i].bloqueado_enchente : false;
+    const ok = cDisp >= caladonavio && !bloqueioNoturno && !bloqueioEnchente;
 
     if (ok) {
-      janelaAtual.push(pt);
+      janelaAtual.push(i);
     } else {
       fechar(janelaAtual);
       janelaAtual = [];
@@ -280,23 +444,45 @@ export function validarChegadaPorto(
   margemSeg = 0.50,
   margemMet = 0.30,
   janelas: JanelaMare[] = [],
+  acesso?: AcessoPorto,
 ): ValidacaoCalado {
   const porto = PORTOS_MARE[portoId];
   const prof = porto?.profundidade_m ?? 12.0;
 
   // Ponto mais próximo da chegada
   const chegadaMs = dataChegada.getTime();
-  const ptChegada = pontos.reduce((best, pt) =>
-    Math.abs(new Date(pt.dt).getTime() - chegadaMs) <
-    Math.abs(new Date(best.dt).getTime() - chegadaMs) ? pt : best
-  );
+  let iChegada = 0;
+  for (let i = 1; i < pontos.length; i++) {
+    if (Math.abs(new Date(pontos[i].dt).getTime() - chegadaMs) <
+        Math.abs(new Date(pontos[iChegada].dt).getTime() - chegadaMs)) iChegada = i;
+  }
+  const ptChegada = pontos[iChegada];
 
-  const cDisp = calcularCaladoDisponivel(ptChegada.altura_m, prof, margemSeg, margemMet);
-  const aprovado = cDisp >= caladoNavio;
+  let cDisp: number;
+  let bloqueioEnchente = false;
+  if (temAcessoRestrito(portoId, acesso)) {
+    // Calado por trecho com a folga vigente. Sob a regra "só na enchente", quem chega
+    // na vazante só manobra quando a maré volta a subir: vale o calado do primeiro
+    // ponto de enchente seguinte (perto da baixa-mar — conservador; sem espera modelada).
+    const serie = caladoPossivelSerie(portoId, pontos, acesso, margemSeg, margemMet);
+    let iUso = iChegada;
+    if (serie[iChegada].bloqueado_enchente) {
+      bloqueioEnchente = true;
+      while (iUso < serie.length - 1 && serie[iUso].bloqueado_enchente) iUso++;
+    }
+    cDisp = serie[iUso].calado_m;
+  } else {
+    cDisp = calcularCaladoDisponivel(ptChegada.altura_m, prof, margemSeg, margemMet);
+  }
+  const aprovado = cDisp >= caladoNavio && !bloqueioEnchente;
   const margem = +(cDisp - caladoNavio).toFixed(2);
 
   const proximaJanela = janelas.find(j => new Date(j.inicio) > dataChegada);
-  const msg = aprovado
+  const msg = bloqueioEnchente
+    ? `❌ Vazante: manobra só na maré enchente | Calado na próxima enchente: ${cDisp.toFixed(2)}m${
+        proximaJanela ? ` | Próx janela: ${new Date(proximaJanela.inicio).toLocaleString('pt-BR')}` : ''
+      }`
+    : aprovado
     ? `✅ Aprovado | Disp: ${cDisp.toFixed(2)}m | Navio: ${caladoNavio}m | Margem: +${margem}m`
     : `❌ Reprovado | Disp: ${cDisp.toFixed(2)}m < Navio: ${caladoNavio}m | Deficit: ${margem}m${
         proximaJanela ? ` | Próx janela: ${new Date(proximaJanela.inicio).toLocaleString('pt-BR')}` : ''
