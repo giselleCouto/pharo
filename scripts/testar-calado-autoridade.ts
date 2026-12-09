@@ -15,8 +15,9 @@
  * 5. Cache do calado de planejamento: a chave muda com a regra e com a data de vigência.
  * 6. Carga recuperável: um pedaço por dia local; o pior dia da semana recupera 0 cm;
  *    carga = cm × fator; calado limitado ao do porto; navio que cabe sempre não tem linha.
- * 7. Sem previsão de maré, regra em porto sem trechos vale como trecho único; folga da
- *    regra menor que a margem de segurança não afrouxa a margem.
+ * 7. Sem previsão de maré, regra em porto sem trechos tira do calado o que a folga passa
+ *    da margem de segurança; regra que não aperta não muda o calado (com e sem trechos);
+ *    folga da regra menor que a margem de segurança não afrouxa a margem.
  *
  * Uso:
  *   npx esbuild scripts/testar-calado-autoridade.ts --bundle --platform=node --outfile=testar-calado.cjs
@@ -258,8 +259,25 @@ console.log('7. Sem previsão de maré e folga menor que a margem');
   const regraTodos: RestricaoAutoridade = { ...RESTRICAO_ITAJAI_2026, trechos: [] };
   const base = resolverCaladoPlanejamento(semTrechos, 11.0, ref, semPrevisao);
   const comRegra = resolverCaladoPlanejamento(semTrechos, 11.0, ref, semPrevisao, undefined, [regraTodos]);
-  ok(comRegra.calado_efetivo_m < base.calado_efetivo_m && quase(comRegra.calado_efetivo_m, 11.0, 0.011),
-    `sem previsão, porto sem trechos: a regra vale como trecho único (${base.calado_efetivo_m} → ${comRegra.calado_efetivo_m} m)`);
+  // Base sem regra: calado do porto − margens. A regra de 1,30 m tira 0,80 m (1,30 − 0,50).
+  ok(quase(comRegra.calado_efetivo_m, base.calado_efetivo_m - 0.8, 0.011),
+    `sem previsão, porto sem trechos: a regra tira o que a folga passa da margem (${base.calado_efetivo_m} → ${comRegra.calado_efetivo_m} m)`);
+
+  // Regra que não aperta (folga ≤ margem de segurança) não muda o calado sem previsão
+  for (const folga of [0.3, 0.5]) {
+    const branda = { ...regraTodos, folga_quilha_m: folga };
+    const semT = resolverCaladoPlanejamento(semTrechos, 11.0, ref, semPrevisao, undefined, [branda]);
+    ok(quase(semT.calado_efetivo_m, base.calado_efetivo_m, 0.001),
+      `sem previsão, porto sem trechos, regra de ${folga.toFixed(2)} m: calado igual ao sem regra (${base.calado_efetivo_m} → ${semT.calado_efetivo_m} m)`);
+    const comTrechosSem = resolverCaladoPlanejamento(PORTO_ITAJAI, 11.0, ref, semPrevisao);
+    const comT = resolverCaladoPlanejamento(PORTO_ITAJAI, 11.0, ref, semPrevisao, undefined, [{ ...RESTRICAO_ITAJAI_2026, folga_quilha_m: folga }]);
+    ok(quase(comT.calado_efetivo_m, comTrechosSem.calado_efetivo_m, 0.001),
+      `sem previsão, porto com trechos, regra de ${folga.toFixed(2)} m: calado igual ao sem regra (${comTrechosSem.calado_efetivo_m} → ${comT.calado_efetivo_m} m)`);
+  }
+  // Com trechos, a regra de 1,30 m vale na bacia 1 (12,80 − 1,30 − 0,50 = 11,00 m)
+  const trechosRegra = resolverCaladoPlanejamento(PORTO_ITAJAI, 11.0, ref, semPrevisao, undefined, [RESTRICAO_ITAJAI_2026]);
+  ok(quase(trechosRegra.calado_efetivo_m, 11.0, 0.011),
+    `sem previsão, porto com trechos: a regra de 1,30 m limita na bacia 1 (${trechosRegra.calado_efetivo_m} m)`);
 
   // Regra com folga menor que a margem de segurança não afrouxa a margem
   const p = PREMISSAS_DEFAULT;
