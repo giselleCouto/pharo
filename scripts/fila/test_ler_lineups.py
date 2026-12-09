@@ -168,6 +168,34 @@ class AppawebParanagua(unittest.TestCase):
         self.assertEqual(ningbo["movimentacao"], "DESCARGA / CARGA")
 
 
+class NenhumaLinhaDescartada(unittest.TestCase):
+    def test_toda_linha_numerada_do_appa_vira_navio(self):
+        parser = leitor._Tabelas()
+        parser.feed((FIXTURES / "paranagua_appaweb_2026-12-08.html").read_text(encoding="utf-8"))
+        cabecalho, numeradas = None, 0
+        for celulas in parser.linhas:
+            if not celulas[0] and len(celulas) > 1 and leitor.sem_acento(celulas[1]) == "programacao":
+                cabecalho = celulas
+            elif cabecalho and celulas[0].isdigit():
+                numeradas += 1
+        lidos = leitor.ler_paranagua_appaweb(FIXTURES / "paranagua_appaweb_2026-12-08.html").navios
+        self.assertEqual(len(lidos), numeradas)
+
+
+class LayoutDesconhecido(unittest.TestCase):
+    def test_nenhum_navio_falha_e_nao_grava_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pasta = Path(tmp) / "paranagua_appaweb"
+            pasta.mkdir()
+            html = pasta / "2026-12-09.html"
+            html.write_text("<html><table><tr><td>LINE UP</td></tr></table></html>", encoding="utf-8")
+            codigo = leitor.main(["--pendentes", "--destino", tmp])
+            self.assertEqual(codigo, 1)
+            self.assertFalse(html.with_suffix(".csv").exists())
+            # Continua pendente para ser relido quando o leitor for corrigido.
+            self.assertEqual(leitor.pendentes(Path(tmp)), [html])
+
+
 class GravacaoDoCsv(unittest.TestCase):
     def test_csv_tem_todas_as_colunas_e_acentos(self):
         leitura = leitor.ler_sfs(FIXTURES / "sfs_2026-12-07_1730.pdf")
@@ -207,6 +235,10 @@ class DeduplicacaoDaColeta(unittest.TestCase):
             self.assertTrue(msg.startswith("inalterado"))
             self.assertEqual([p.name for p in pasta.glob("*.pdf")], ["2026-12-07.pdf"])
             self.assertEqual(coleta.ler_indice(pasta)[0]["arquivo"], "2026-12-07.pdf")
+
+    def test_todas_as_fontes_por_https(self):
+        for url in (coleta.URL_SFS, coleta.URL_PAGINA_ATAS, coleta.URL_APPAWEB, coleta.url_ata(dt.date(2026, 12, 7))):
+            self.assertTrue(url.startswith("https://"), url)
 
     def test_pagina_de_erro_nao_passa_como_pdf(self):
         with self.assertRaises(coleta.ColetaFalhou):

@@ -57,7 +57,7 @@ URL_ATA_PARANAGUA = (
 )
 URL_PAGINA_ATAS = BASE_PARANAGUA + "/Operacional/Pagina/Atas-do-Line"
 URL_APPAWEB = (
-    "http://www.appaweb.appa.pr.gov.br/appaweb/pesquisa.aspx?WCI=relLineUpRetroativo"
+    "https://www.appaweb.appa.pr.gov.br/appaweb/pesquisa.aspx?WCI=relLineUpRetroativo"
 )
 # Só aceita links de ata no formato exato e no próprio site do porto.
 RE_LINK_ATA = re.compile(

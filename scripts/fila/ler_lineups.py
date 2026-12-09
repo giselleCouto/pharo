@@ -197,15 +197,16 @@ def ler_sfs(caminho: Path) -> Leitura:
         if len(celulas) > 1 and sem_acento(celulas[1]) == "pasta":
             cabecalho = [sem_acento(c) for c in celulas]
             continue
+        if not cabecalho:
+            if secao:
+                leitura.avisos.append(f"linha sem cabeçalho ignorada: {texto[:80]}")
+            continue
         valores = dict(zip(cabecalho, celulas))
         nome_bruto = next((valores.get(k, "") for k in ("navios", "navios na barra", "navios esperados", "navios desatracados") if valores.get(k)), "")
         if not nome_bruto:
             # Linha de subtotal: só um número no fim.
             total = numero_br(preenchidas[-1]) if re.fullmatch(r"[\d.]+,\d+", preenchidas[-1]) else None
             fechar_secao(total)
-            continue
-        if not cabecalho:
-            leitura.avisos.append(f"linha sem cabeçalho ignorada: {texto[:80]}")
             continue
         navio = novo_navio(porto="sao_francisco_do_sul", fonte="pdf", secao=secao, situacao=situacao)
         for coluna, valor in valores.items():
@@ -291,6 +292,9 @@ def ler_paranagua_ata(caminho: Path, data_ata: dt.date | None = None) -> Leitura
                     col["consignacao"] = i
                 elif nome.startswith("berco"):
                     col["berco"] = i
+            faltando = [c for c in ("navio", "prog", "chegada", "produto", "loa") if c not in col]
+            if faltando:
+                leitura.avisos.append(f"{secao}: cabeçalho sem as colunas {', '.join(faltando)}")
             produtos = list(range(col.get("produto", 0) + 1, col.get("loa", 0)))
             continue
         if not col or len(celulas) <= max(col.values()):
@@ -323,8 +327,6 @@ def ler_paranagua_ata(caminho: Path, data_ata: dt.date | None = None) -> Leitura
             navio["atracacao"] = data_hora(cel("data"), data_ata.year, data_ata.month)
         decimais(navio)
         leitura.navios.append(navio)
-    if not leitura.navios:
-        leitura.avisos.append("nenhum navio lido: o layout da ata pode ter mudado")
     return leitura
 
 
@@ -505,6 +507,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as erro:  # um arquivo ruim não pode parar os outros
             falhas += 1
             print(f"{arq}: FALHOU: {erro}")
+            continue
+        if not leitura.navios:
+            # Sem CSV de propósito: o arquivo continua "pendente" e é relido quando o leitor for corrigido.
+            falhas += 1
+            print(f"{arq}: FALHOU: nenhum navio lido; o layout pode ter mudado")
+            for aviso in leitura.avisos:
+                print(f"  aviso: {aviso}")
             continue
         saida = arq.with_suffix(".csv")
         gravar_csv(leitura, saida)

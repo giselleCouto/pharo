@@ -20,6 +20,12 @@ e ele só existe a partir do dia em que a coleta começa.
 | `paranagua/` | Ata do Corredor de Exportação (`LINEUPDDMMAAAA.pdf`) | **não é diária** (há atas de 27/11 e 07/12/2026); o script tenta a de hoje e lê a página "Atas do Line" |
 | `paranagua_appaweb/` | Line-up vivo do APPA, em HTML (porto inteiro: atracados, programados, ao largo, esperados, despachados) | diária; é a fonte diária de Paranaguá |
 
+A data no nome do arquivo é a da coleta. A hora do próprio line-up está na
+coluna `data_lineup` do CSV (o "Atualizado dia" de São Francisco do Sul, o
+"Período selecionado" do APPA, a data da ata). Use `data_lineup` no backtest:
+se o computador estava desligado às 18h, a coleta roda depois e pode cair no
+dia seguinte.
+
 Cada pasta tem um `indice.csv` (data, arquivo, sha256, bytes, URL, hora da
 coleta, situação). Um arquivo com o mesmo hash de um já guardado não é gravado
 de novo. No HTML do APPA, a hora de emissão da página fica fora do hash.
@@ -45,4 +51,9 @@ aconteceu. Na ata de Paranaguá, a data de atracação vem sem hora.
 O leitor confere a soma de toneladas de cada seção de São Francisco do Sul
 contra o subtotal impresso e avisa quando não bate. Também avisa quando a ata
 de Paranaguá repete um navio (a de 07/12 repete três) ou quando não lê navio
-nenhum, sinal de que o layout mudou.
+nenhum, sinal de que o layout mudou. Nesse caso o arquivo fica sem CSV e conta
+como falha; ele volta a ser lido pelo `--pendentes` depois que o leitor for
+corrigido.
+
+Não apague `*.csv` nas pastas de dados: o `indice.csv` mora junto. Para
+refazer os CSVs, apague só os `AAAA-MM-DD*.csv`.
