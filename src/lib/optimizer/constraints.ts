@@ -173,14 +173,26 @@ function calcularCaladoPlanejamento(
     previsoes,
     margemTotal
   );
-  // Sem previsão de maré, com trechos cadastrados: o calado não passa do trecho mais
-  // raso com maré zero (zero hidrográfico) menos a folga vigente e a margem met.
-  if (acesso && porto.trechos?.length) {
-    const a = resolverAcessoNaData(
-      porto.id, dataLocalBrasilia(instanteRef(dataRefIso).getTime()), acesso,
-      premissas.margem_seguranca_mare_m ?? 0.5, premissas.margem_meteorologica_m ?? 0.5,
-    );
-    const limite = Math.min(...a.parcelas.map((p) => p.base_m));
+  // Sem previsão de maré, com trechos ou regra cadastrados: o calado não passa do
+  // trecho mais raso com maré zero (zero hidrográfico) menos a folga vigente e a
+  // margem met. Porto sem trechos = um trecho único com a profundidade do canal.
+  if (acesso && temAcessoRestrito(porto.id, acesso)) {
+    const margemSeg = premissas.margem_seguranca_mare_m ?? 0.5;
+    const margemMet = premissas.margem_meteorologica_m ?? 0.5;
+    const data = dataLocalBrasilia(instanteRef(dataRefIso).getTime());
+    let limite: number;
+    if (porto.trechos?.length || porto.profundidade_canal_m != null) {
+      const trechos = porto.trechos?.length
+        ? porto.trechos
+        : [{ id: 'porto', nome: 'Acesso', profundidade_m: porto.profundidade_canal_m! }];
+      const a = resolverAcessoNaData(porto.id, data, { ...acesso, trechos }, margemSeg, margemMet);
+      limite = Math.min(...a.parcelas.map((p) => p.base_m));
+    } else {
+      // Sem profundidade conhecida: o calado de catálogo perde a folga que passar da margem.
+      const a = resolverAcessoNaData(porto.id, data, acesso, margemSeg, margemMet);
+      const extra = Math.max(0, ...a.parcelas.map((p) => p.folga_m - margemSeg));
+      limite = r.calado_efetivo_m - extra;
+    }
     if (limite < r.calado_efetivo_m) return { ...r, calado_efetivo_m: Math.max(0, +limite.toFixed(2)) };
   }
   return r;

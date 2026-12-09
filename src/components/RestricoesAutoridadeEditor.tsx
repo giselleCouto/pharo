@@ -41,11 +41,41 @@ export function RestricoesAutoridadeEditor({ portos, restricoes, onChangePortos,
   const addTrecho = (portoId: string) => {
     const p = portos.find((x) => x.id === portoId);
     if (!p) return;
-    const n = (p.trechos?.length ?? 0) + 1;
+    // ID único no porto: depois de apagar um trecho, a contagem repetiria um ID existente
+    const usados = new Set((p.trechos ?? []).map((t) => t.id));
+    let n = (p.trechos?.length ?? 0) + 1;
+    while (usados.has(`trecho_${n}`)) n++;
     setTrechos(portoId, [
       ...(p.trechos ?? []),
       { id: `trecho_${n}`, nome: `Trecho ${n}`, profundidade_m: p.profundidade_canal_m ?? p.calado_max_metros },
     ]);
+  };
+
+  /** Troca o ID de um trecho e leva a troca para as regras do porto que o citam. */
+  const renomearTrecho = (portoId: string, i: number, novoId: string) => {
+    const p = portos.find((x) => x.id === portoId);
+    if (!p?.trechos) return;
+    const antigo = p.trechos[i].id;
+    setTrechos(portoId, p.trechos.map((x, j) => (j === i ? { ...x, id: novoId } : x)));
+    // Outro trecho com o mesmo ID antigo continua citado: só troca se o ID era único
+    const outroComMesmoId = p.trechos.some((x, j) => j !== i && x.id === antigo);
+    if (outroComMesmoId || !restricoes.some((r) => r.porto_id === portoId && r.trechos.includes(antigo))) return;
+    onChangeRestricoes(restricoes.map((r) => (r.porto_id === portoId
+      ? { ...r, trechos: Array.from(new Set(r.trechos.map((id) => (id === antigo ? novoId : id)))) }
+      : r)));
+  };
+
+  /** Apaga um trecho e tira o ID dele das regras do porto. */
+  const apagarTrecho = (portoId: string, i: number) => {
+    const p = portos.find((x) => x.id === portoId);
+    if (!p?.trechos) return;
+    const id = p.trechos[i].id;
+    setTrechos(portoId, p.trechos.filter((_, j) => j !== i));
+    if (p.trechos.some((x, j) => j !== i && x.id === id)) return;
+    if (!restricoes.some((r) => r.porto_id === portoId && r.trechos.includes(id))) return;
+    onChangeRestricoes(restricoes.map((r) => (r.porto_id === portoId
+      ? { ...r, trechos: r.trechos.filter((x) => x !== id) }
+      : r)));
   };
 
   // ── Regras ─────────────────────────────────────────────────────
@@ -73,6 +103,12 @@ export function RestricoesAutoridadeEditor({ portos, restricoes, onChangePortos,
   // ── Exemplo de Itajaí ──────────────────────────────────────────
   const carregarItajai = () => {
     const existe = portos.find((p) => p.id === PORTO_ITAJAI.id);
+    const aviso = existe
+      ? `Substituir os trechos de ${existe.nome} pelos do exemplo (levantamento de set/2026) e acrescentar a regra de folga de 1,30 m desde 02/12/2026?`
+      : `O porto de Itajaí não está no seu cadastro. Acrescentar o porto, os trechos e a regra de folga de 1,30 m desde 02/12/2026?`;
+    if (!window.confirm(`${aviso}
+
+Os números são de notícias: confira na NPCP. Nada é gravado até você clicar em Salvar.`)) return;
     onChangePortos(
       existe
         ? portos.map((p) => (p.id === PORTO_ITAJAI.id ? { ...p, trechos: TRECHOS_ITAJAI.map((t) => ({ ...t })) } : p))
@@ -96,7 +132,8 @@ export function RestricoesAutoridadeEditor({ portos, restricoes, onChangePortos,
             <CardDescription className="mt-1">
               Profundidade por trecho do acesso e folga sob a quilha exigida pela Capitania (NPCP, ofícios), com vigência.
               O calado possível numa hora é o <strong>menor</strong>, entre os trechos, de profundidade + maré − folga − margem
-              meteorológica. Trecho sem regra em vigor usa a margem de segurança das Premissas.
+              meteorológica. Trecho sem regra em vigor usa a margem de segurança das Premissas. A folga usada é a maior
+              entre a regra e essa margem: a regra só aperta, nunca afrouxa.
             </CardDescription>
           </div>
           <Button variant="outline" size="sm" onClick={carregarItajai} className="gap-1.5 shrink-0">
@@ -137,7 +174,7 @@ export function RestricoesAutoridadeEditor({ portos, restricoes, onChangePortos,
                 const set = (nt: TrechoAcesso) => setTrechos(p.id, p.trechos!.map((x, j) => (j === i ? nt : x)));
                 return (
                   <div key={i} className="grid grid-cols-[1fr_1.6fr_0.8fr_0.8fr_auto] gap-2 items-center">
-                    <Input value={t.id} onChange={(e) => set({ ...t, id: e.target.value })} className="h-8 text-xs font-mono" />
+                    <Input value={t.id} onChange={(e) => renomearTrecho(p.id, i, e.target.value)} className="h-8 text-xs font-mono" />
                     <Input value={t.nome} onChange={(e) => set({ ...t, nome: e.target.value })} className="h-8 text-xs" />
                     <Input type="number" step="0.1" value={t.profundidade_m}
                       onChange={(e) => set({ ...t, profundidade_m: num(e.target.value, t.profundidade_m) })}
@@ -146,7 +183,7 @@ export function RestricoesAutoridadeEditor({ portos, restricoes, onChangePortos,
                       onChange={(e) => set({ ...t, data_levantamento: e.target.value || undefined })}
                       className="h-8 text-xs font-mono" />
                     <Button size="icon" variant="ghost" className="h-8 w-8 text-destructive hover:bg-destructive/10"
-                      onClick={() => setTrechos(p.id, p.trechos!.filter((_, j) => j !== i))}>
+                      onClick={() => apagarTrecho(p.id, i)}>
                       <Trash2 className="w-3 h-3" />
                     </Button>
                   </div>

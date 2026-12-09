@@ -799,17 +799,22 @@ function MaresResultados({
             margemMet={configuracao.premissas?.margem_meteorologica_m ?? 0.5}
             acesso={acesso}
             fatorCarga={fator}
+            caladoMaxPorto={portoCfg?.calado_max_metros}
           />
-          <TabelaCargaRecuperavel
-            portoId={portoSel}
-            caladoNavio={caladoNavio}
-            dataInicio={dataInicio}
-            dias={14}
-            margemSeg={configuracao.premissas?.margem_seguranca_mare_m ?? 0.5}
-            margemMet={configuracao.premissas?.margem_meteorologica_m ?? 0.5}
-            acesso={acesso}
-            fator={fator}
-          />
+          {/* Só faz sentido onde há trechos ou regra da autoridade cadastrados */}
+          {acesso && (
+            <TabelaCargaRecuperavel
+              portoId={portoSel}
+              caladoNavio={caladoNavio}
+              dataInicio={dataInicio}
+              dias={14}
+              margemSeg={configuracao.premissas?.margem_seguranca_mare_m ?? 0.5}
+              margemMet={configuracao.premissas?.margem_meteorologica_m ?? 0.5}
+              acesso={acesso}
+              fator={fator}
+              caladoMaxPorto={portoCfg?.calado_max_metros}
+            />
+          )}
           {chegadasNoPorto.length > 0 && (
             <div className="p-3 rounded-lg border border-primary/20 bg-primary/5 text-sm">
               <div className="font-medium mb-1.5 text-primary">
@@ -840,7 +845,7 @@ function MaresResultados({
 
 // ─── Carga recuperável por janela ─────────────────────────────────────────────
 function TabelaCargaRecuperavel({
-  portoId, caladoNavio, dataInicio, dias, margemSeg, margemMet, acesso, fator,
+  portoId, caladoNavio, dataInicio, dias, margemSeg, margemMet, acesso, fator, caladoMaxPorto,
 }: {
   portoId: string;
   caladoNavio: number;
@@ -850,13 +855,14 @@ function TabelaCargaRecuperavel({
   margemMet: number;
   acesso?: { trechos?: TrechoAcesso[]; restricoes?: RestricaoAutoridade[] };
   fator?: FatorCarga;
+  caladoMaxPorto?: number;
 }) {
-  const linhas = useMemo(() => {
+  const { linhas, sempre_cabe } = useMemo(() => {
     const dia0 = dataInicio.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
     const pts = preverMareHarmonico(portoId, new Date(`${dia0}T00:00:00-03:00`), dias, 30);
     const janelas = calcularJanelasNavegacao(portoId, caladoNavio, pts, margemSeg, margemMet, acesso);
-    return cargaRecuperavelPorJanela(portoId, janelas, acesso, margemSeg, margemMet, fator);
-  }, [portoId, caladoNavio, dataInicio, dias, margemSeg, margemMet, acesso, fator]);
+    return cargaRecuperavelPorJanela(portoId, janelas, pts, { acesso, margemSeg, margemMet, fator, caladoMaxPorto });
+  }, [portoId, caladoNavio, dataInicio, dias, margemSeg, margemMet, acesso, fator, caladoMaxPorto]);
 
   const fmtHora = (iso: string) =>
     new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
@@ -866,14 +872,18 @@ function TabelaCargaRecuperavel({
       <CardHeader className="pb-2">
         <CardTitle className="text-base">Carga recuperável por janela</CardTitle>
         <CardDescription>
-          Quantos centímetros cada janela dá a mais que o pior dia da mesma semana (seg–dom), com a folga
-          {acesso ? ' da autoridade' : ' de segurança'} já descontada
+          Quantos centímetros cada janela dá, em cada dia, a mais que o pior dia da mesma semana (seg–dom), com a folga
+          da autoridade já descontada e o calado limitado ao máximo do porto
           {fator ? `, convertidos pelo fator do navio (${fator.valor} ${ROTULO_FATOR[fator.unidade]}).` : '. Cadastre TPC, TEU ou contêineres por cm no navio para ver a carga.'}
           {' '}Só maré astronômica: sem vento nem lama fluida.
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {linhas.length === 0 ? (
+        {sempre_cabe ? (
+          <div className="text-sm text-muted-foreground">
+            O navio de {caladoNavio} m passa em todas as horas do período: escolher a janela não muda a carga.
+          </div>
+        ) : linhas.length === 0 ? (
           <div className="text-sm text-muted-foreground">Nenhuma janela para calado {caladoNavio} m no período.</div>
         ) : (
           <div className="overflow-x-auto">
@@ -890,13 +900,11 @@ function TabelaCargaRecuperavel({
               </thead>
               <tbody>
                 {linhas.map((l) => (
-                  <tr key={l.janela.inicio} className="border-b border-border/40">
+                  <tr key={`${l.janela.inicio}|${l.data}`} className="border-b border-border/40">
                     <td className="py-1.5 pr-4 font-mono">
-                      {fmtHora(l.janela.inicio)} → {fmtHora(l.janela.fim).slice(0, 5) === fmtHora(l.janela.inicio).slice(0, 5)
-                        ? fmtHora(l.janela.fim).slice(-5)
-                        : fmtHora(l.janela.fim)}
+                      {fmtHora(l.inicio)} → {fmtHora(l.fim).slice(-5)}
                     </td>
-                    <td className="py-1.5 pr-4 text-right font-mono">{l.janela.calado_max_disponivel_m.toFixed(2)} m</td>
+                    <td className="py-1.5 pr-4 text-right font-mono">{l.calado_max_m.toFixed(2)} m</td>
                     <td className="py-1.5 pr-4 text-muted-foreground">
                       {l.janela.trecho_limitante
                         ? `${l.janela.trecho_limitante} · ${l.janela.folga_aplicada_m?.toFixed(2)} m${l.janela.so_mare_enchente ? ' · enchente' : ''}`

@@ -539,6 +539,7 @@ function MaresTab({ config }: { config: { portos: Porto[]; navios: Navio[]; rest
               margemMet={config.premissas.margem_meteorologica_m ?? 0.5}
               acesso={acesso}
               fatorCarga={fator}
+              caladoMaxPorto={portoObj?.calado_max_metros}
             />
           ) : (
             <div className="p-4 rounded-lg border border-warning/20 bg-warning/5 text-sm text-warning flex items-center gap-2">

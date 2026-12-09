@@ -28,6 +28,8 @@ interface TideCalendarProps {
   acesso?: AcessoPorto;
   /** Carga por cm de calado do navio: liga a camada "carga recuperável". */
   fatorCarga?: FatorCarga;
+  /** Calado máximo do porto (catálogo): limita o calado usado na carga recuperável. */
+  caladoMaxPorto?: number;
   className?: string;
 }
 
@@ -180,7 +182,7 @@ function CurvaMare({
 // ─── Componente principal ────────────────────────────────────────────────────
 export function TideCalendar({
   portoId, caladoNavio, dataInicio, dias = 7,
-  margemSeg = 0.50, margemMet = 0.50, acesso, fatorCarga, className,
+  margemSeg = 0.50, margemMet = 0.50, acesso, fatorCarga, caladoMaxPorto, className,
 }: TideCalendarProps) {
   const [pontos, setPontos] = useState<PontoMare[]>([]);
   const [janelas, setJanelas] = useState<JanelaMare[]>([]);
@@ -233,14 +235,15 @@ export function TideCalendar({
     : calcularCaladoDisponivel(altura, prof, margemSeg, margemMet);
 
   // ── Carga recuperável: cm a mais que o pior dia da semana (seg–dom) ──────
+  // Só com acesso restrito (trechos ou regra da autoridade); por pedaço de janela
+  // em cada dia local; nada se o navio cabe em todas as horas do período.
   const cargaPorJanela = useMemo(() => {
     const m = new Map<string, JanelaComCarga>();
-    if (!fatorCarga || !janelas.length) return m;
-    for (const c of cargaRecuperavelPorJanela(portoId, janelas, acesso, margemSeg, margemMet, fatorCarga)) {
-      m.set(c.janela.inicio, c);
-    }
+    if (!fatorCarga || !restrito || !janelas.length) return m;
+    const r = cargaRecuperavelPorJanela(portoId, janelas, pontos, { acesso, margemSeg, margemMet, fator: fatorCarga, caladoMaxPorto });
+    for (const c of r.linhas) m.set(`${c.janela.inicio}|${c.data}`, c);
     return m;
-  }, [fatorCarga, janelas, portoId, acesso, margemSeg, margemMet]);
+  }, [fatorCarga, restrito, janelas, pontos, portoId, acesso, margemSeg, margemMet, caladoMaxPorto]);
 
   const maiorCalado = trechosAtivos.length
     ? Math.max(...trechosAtivos.map(t => t.janela.calado_max_disponivel_m))
@@ -430,8 +433,8 @@ export function TideCalendar({
                           <> · {j.trecho_limitante}, folga {j.folga_aplicada_m?.toFixed(2)}m</>
                         )}
                       </div>
-                      {fatorCarga && cargaPorJanela.get(j.inicio) && (() => {
-                        const c = cargaPorJanela.get(j.inicio)!;
+                      {fatorCarga && (cargaPorJanela.get(`${j.inicio}|${dataAtiva}`)?.cm_a_mais ?? 0) > 0 && (() => {
+                        const c = cargaPorJanela.get(`${j.inicio}|${dataAtiva}`)!;
                         return (
                           <div className="flex items-center gap-1.5 text-xs mt-1 text-blue-400">
                             <PackagePlus className="w-3.5 h-3.5 shrink-0" />

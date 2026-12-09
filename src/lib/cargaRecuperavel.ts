@@ -18,7 +18,7 @@
  * ══════════════════════════════════════════════════════════════════════════
  */
 
-import type { JanelaMare, Navio } from './types';
+import type { JanelaMare, Navio, PontoMare } from './types';
 import { preverMareHarmonico, caladoPossivelSerie, dataLocalBrasilia, type AcessoPorto } from './tideEngine';
 
 const DIA_MS = 86_400_000;
@@ -151,47 +151,105 @@ export function formatarCarga(qtd: number, fator: FatorCarga): string {
   return `${txt} t`;
 }
 
+export interface OpcoesCargaRecuperavel {
+  acesso?: AcessoPorto;
+  margemSeg?: number;
+  margemMet?: number;
+  fator?: FatorCarga;
+  /** Calado máximo do porto (catálogo): limita o calado da janela e o do pior dia. */
+  caladoMaxPorto?: number;
+}
+
+/** Uma janela recortada num dia local (hora de Brasília), com a carga recuperável. */
 export interface JanelaComCarga {
   janela: JanelaMare;
-  semana: string;              // segunda-feira da semana da janela
+  data: string;                // dia local deste pedaço da janela
+  inicio: string;              // ISO — início do pedaço (recortado ao dia)
+  fim: string;                 // ISO — fim do pedaço (recortado ao dia)
+  calado_max_m: number;        // maior calado no pedaço, limitado ao calado do porto
+  semana: string;              // segunda-feira da semana
   pior_calado_semana_m: number;
   pior_dia_semana: string;
-  cm_a_mais: number;           // calado da janela − pior dia da semana (cm, ≥ 0)
+  cm_a_mais: number;           // calado do pedaço − pior dia da semana (cm, ≥ 0)
   carga_a_mais?: number;       // cm_a_mais × fator (t, TEU ou contêineres)
 }
 
+export interface ResultadoCargaRecuperavel {
+  linhas: JanelaComCarga[];
+  /** O navio cabe em todas as horas da série: não há carga a recuperar escolhendo a janela. */
+  sempre_cabe: boolean;
+}
+
 /**
- * Para cada janela, quantos centímetros ela dá a mais que o pior dia da sua
- * semana (seg–dom) e quanto de carga isso representa. As semanas são calculadas
- * inteiras, mesmo que a lista de janelas cubra só parte delas.
+ * Carga recuperável por janela, um pedaço por dia local: quantos centímetros o
+ * pedaço da janela dá a mais que o pior dia da semana (seg–dom) e quanto de carga
+ * isso representa. Calados limitados ao calado máximo do porto. As semanas são
+ * calculadas inteiras, mesmo que as janelas cubram só parte delas.
+ *
+ * `pontos` é a mesma série de maré que gerou as janelas. Se o navio cabe em todas
+ * as horas da série, `sempre_cabe` = true e não há linhas: a maré não muda a carga.
  */
 export function cargaRecuperavelPorJanela(
   portoId: string,
   janelas: JanelaMare[],
-  acesso?: AcessoPorto,
-  margemSeg = 0.50,
-  margemMet = 0.50,
-  fator?: FatorCarga,
-): JanelaComCarga[] {
-  if (!janelas.length) return [];
-  const datas = janelas.map(j => dataLocalBrasilia(Date.parse(j.inicio))).sort();
+  pontos: PontoMare[],
+  opcoes: OpcoesCargaRecuperavel = {},
+): ResultadoCargaRecuperavel {
+  const { acesso, margemSeg = 0.50, margemMet = 0.50, fator, caladoMaxPorto } = opcoes;
+  if (!janelas.length || !pontos.length) return { linhas: [], sempre_cabe: false };
+
+  const tempos = pontos.map(p => Date.parse(p.dt));
+  const intervalos = janelas.map(j => [Date.parse(j.inicio), Date.parse(j.fim)] as const);
+  const dentro = (t: number) => intervalos.some(([a, b]) => t >= a && t <= b);
+  if (tempos.every(dentro)) return { linhas: [], sempre_cabe: true };
+
+  const limitar = (c: number) => (caladoMaxPorto != null ? Math.min(c, caladoMaxPorto) : c);
+  const serie = caladoPossivelSerie(portoId, pontos, acesso, margemSeg, margemMet);
+
+  const datas = janelas.map(j => dataLocalBrasilia(Date.parse(j.inicio)))
+    .concat(janelas.map(j => dataLocalBrasilia(Date.parse(j.fim)))).sort();
   const ini = segundaDaSemana(datas[0]);
   const fim = somarDias(segundaDaSemana(datas[datas.length - 1]), 6);
-  const semanas = new Map(
-    variacaoSemanal(caladoMaximoDiario(portoId, ini, fim, acesso, margemSeg, margemMet)).map(s => [s.segunda, s]),
-  );
-  return janelas.map(j => {
-    const semana = segundaDaSemana(dataLocalBrasilia(Date.parse(j.inicio)));
-    const s = semanas.get(semana);
-    const pior = s?.calado_min_m ?? j.calado_max_disponivel_m;
-    const cm = Math.max(0, Math.round((j.calado_max_disponivel_m - pior) * 100));
-    return {
-      janela: j,
-      semana,
-      pior_calado_semana_m: +pior.toFixed(2),
-      pior_dia_semana: s?.pior_dia ?? '',
-      cm_a_mais: cm,
-      carga_a_mais: fator ? cm * fator.valor : undefined,
-    };
+  const diarios = caladoMaximoDiario(portoId, ini, fim, acesso, margemSeg, margemMet)
+    .map(d => ({ ...d, calado_max_m: limitar(d.calado_max_m) }));
+  const semanas = new Map(variacaoSemanal(diarios).map(s => [s.segunda, s]));
+
+  const linhas: JanelaComCarga[] = [];
+  janelas.forEach((j, k) => {
+    const [a, b] = intervalos[k];
+    // Recorta a janela em dias locais
+    let dia = dataLocalBrasilia(a);
+    while (inicioDia(dia) <= b) {
+      const t0 = Math.max(a, inicioDia(dia));
+      const t1 = Math.min(b, inicioDia(dia) + DIA_MS - 1);
+      let melhor = -Infinity, iIni = -1, iFim = -1;
+      for (let i = 0; i < pontos.length; i++) {
+        if (tempos[i] < t0 || tempos[i] > t1) continue;
+        if (iIni < 0) iIni = i;
+        iFim = i;
+        melhor = Math.max(melhor, serie[i].calado_m);
+      }
+      if (iIni >= 0) {
+        const calado = limitar(melhor);
+        const semana = segundaDaSemana(dia);
+        const s = semanas.get(semana);
+        const pior = s?.calado_min_m ?? calado;
+        const cm = Math.max(0, Math.round((calado - pior) * 100));
+        linhas.push({
+          janela: j,
+          data: dia,
+          inicio: pontos[iIni].dt,
+          fim: pontos[iFim].dt,
+          calado_max_m: +calado.toFixed(2),
+          semana,
+          pior_calado_semana_m: +pior.toFixed(2),
+          pior_dia_semana: s?.pior_dia ?? '',
+          cm_a_mais: cm,
+          carga_a_mais: fator ? cm * fator.valor : undefined,
+        });
+      }
+      dia = somarDias(dia, 1);
+    }
   });
+  return { linhas, sempre_cabe: false };
 }

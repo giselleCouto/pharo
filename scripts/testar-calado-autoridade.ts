@@ -13,7 +13,10 @@
  *    Antes de 02/12/2026 vale a margem global; depois, 1,30 m no canal interno e nas bacias.
  * 4. Filtro "só na enchente": as janelas só têm pontos de maré subindo.
  * 5. Cache do calado de planejamento: a chave muda com a regra e com a data de vigência.
- * 6. Carga recuperável: o pior dia da semana recupera 0 cm; carga = cm × fator.
+ * 6. Carga recuperável: um pedaço por dia local; o pior dia da semana recupera 0 cm;
+ *    carga = cm × fator; calado limitado ao do porto; navio que cabe sempre não tem linha.
+ * 7. Sem previsão de maré, regra em porto sem trechos vale como trecho único; folga da
+ *    regra menor que a margem de segurança não afrouxa a margem.
  *
  * Uso:
  *   npx esbuild scripts/testar-calado-autoridade.ts --bundle --platform=node --outfile=testar-calado.cjs
@@ -22,7 +25,7 @@
  */
 import {
   preverMareHarmonico, calcularJanelasNavegacao, calcularCaladoDisponivel, validarChegadaPorto,
-  caladoPossivelSerie, PORTOS_MARE,
+  caladoPossivelSerie, PORTOS_MARE, dataLocalBrasilia,
 } from '../src/lib/tideEngine';
 import { resolverCaladoPlanejamento, navioElegivelParaPorto } from '../src/lib/optimizer/constraints';
 import { caladoMaximoDiario, variacaoSemanal, cargaRecuperavelPorJanela } from '../src/lib/cargaRecuperavel';
@@ -204,12 +207,70 @@ console.log('6. Carga recuperável por janela');
   const calado = +(semana.calado_min_m - 0.05).toFixed(2);
   const pts = preverMareHarmonico(ITJ, new Date('2026-12-14T03:00:00Z'), 7, 30); // seg 14/12 a dom 20/12
   const js = calcularJanelasNavegacao(ITJ, calado, pts, 0.5, 0.5, acessoItj);
-  const r = cargaRecuperavelPorJanela(ITJ, js, acessoItj, 0.5, 0.5, { valor: 4, unidade: 'conteiner' });
-  ok(r.length >= 7 && r.length === js.length && r.every((x) => x.cm_a_mais >= 0), `navio de ${calado} m: ${r.length} janelas, todas com cm ≥ 0`);
-  ok(r.some((x) => x.cm_a_mais <= 1), 'a janela do pior dia recupera ~0 cm');
-  ok(r.every((x) => x.carga_a_mais === x.cm_a_mais * 4), 'carga = cm × 4 contêineres refrigerados/cm (unidades, não TEU)');
-  ok(Math.max(...r.map((x) => x.cm_a_mais)) === Math.round(semana.diferenca_cm),
+  const fator = { valor: 4, unidade: 'conteiner' as const };
+  const r = cargaRecuperavelPorJanela(ITJ, js, pts, { acesso: acessoItj, fator });
+  const l = r.linhas;
+  ok(!r.sempre_cabe && l.length >= js.length && l.every((x) => x.cm_a_mais >= 0),
+    `navio de ${calado} m: ${js.length} janelas em ${l.length} pedaços por dia, todos com cm ≥ 0`);
+  ok(l.every((x) => dataLocalBrasilia(Date.parse(x.inicio)) === x.data && dataLocalBrasilia(Date.parse(x.fim)) === x.data),
+    'cada pedaço fica dentro de um só dia local');
+  ok(l.some((x) => x.cm_a_mais <= 1), 'a janela do pior dia recupera ~0 cm');
+  ok(l.every((x) => x.carga_a_mais === x.cm_a_mais * 4), 'carga = cm × 4 contêineres refrigerados/cm (unidades, não TEU)');
+  ok(Math.max(...l.map((x) => x.cm_a_mais)) === Math.round(semana.diferenca_cm),
     `melhor janela = diferença da semana (${semana.diferenca_cm} cm)`);
+
+  // Janela que atravessa a meia-noite vira dois pedaços, cada um com o calado do seu dia
+  const cruza = js.find((j) => dataLocalBrasilia(Date.parse(j.inicio)) !== dataLocalBrasilia(Date.parse(j.fim)));
+  if (cruza) {
+    const ped = l.filter((x) => x.janela === cruza);
+    ok(ped.length === 2 && ped[0].data !== ped[1].data, `janela de ${cruza.inicio.slice(0, 16)} que cruza a meia-noite: 2 pedaços`);
+  } else {
+    ok(true, 'nenhuma janela cruza a meia-noite nesta semana (recorte coberto pelo teste acima)');
+  }
+
+  // Limite do porto: com calado máximo do porto 3 cm acima do pior dia, ninguém passa de +3 cm
+  const teto = +(semana.calado_min_m + 0.03).toFixed(2);
+  const rTeto = cargaRecuperavelPorJanela(ITJ, js, pts, { acesso: acessoItj, fator, caladoMaxPorto: teto });
+  ok(rTeto.linhas.every((x) => x.calado_max_m <= teto && x.cm_a_mais <= 3),
+    `calado limitado ao do porto (${teto} m): no máximo +3 cm (${Math.max(...rTeto.linhas.map((x) => x.cm_a_mais))})`);
+
+  // Navio que cabe em todas as horas: nada a recuperar escolhendo a janela
+  const raso = 6.0;
+  const jsRaso = calcularJanelasNavegacao(ITJ, raso, pts, 0.5, 0.5, acessoItj);
+  const rRaso = cargaRecuperavelPorJanela(ITJ, jsRaso, pts, { acesso: acessoItj, fator });
+  ok(rRaso.sempre_cabe && rRaso.linhas.length === 0, `navio de ${raso} m cabe sempre: sem linhas de cm a mais`);
+
+  // Demo do Itaqui: porto sem trechos nem regra, navio mais fundo que o calado do porto
+  const ita = 'ITAQUI';
+  const ptsIta = preverMareHarmonico(ita, new Date('2026-12-14T03:00:00Z'), 14, 30);
+  const jsIta = calcularJanelasNavegacao(ita, 14.0, ptsIta, 0.5, 0.5);
+  const rIta = cargaRecuperavelPorJanela(ita, jsIta, ptsIta, { fator, caladoMaxPorto: 14.5 });
+  ok(rIta.sempre_cabe || rIta.linhas.every((x) => x.calado_max_m <= 14.5 && x.pior_calado_semana_m <= 14.5),
+    `Itaqui (navio 14,0 m, porto 14,5 m): calados limitados ao porto (${rIta.sempre_cabe ? 'cabe sempre' : rIta.linhas.length + ' pedaços'})`);
+}
+
+// ── 7. Correções da revisão do PR #10 ──────────────────────────────────────────
+console.log('7. Sem previsão de maré e folga menor que a margem');
+{
+  const ref = '2026-12-10T15:00';
+  const semPrevisao = { ...PREMISSAS_DEFAULT, usar_previsao_mare: false, margem_seguranca_mare_m: 0.5, margem_meteorologica_m: 0.5 };
+  const semTrechos = PORTO_ITAJAI_SEM_TRECHOS();
+  const regraTodos: RestricaoAutoridade = { ...RESTRICAO_ITAJAI_2026, trechos: [] };
+  const base = resolverCaladoPlanejamento(semTrechos, 11.0, ref, semPrevisao);
+  const comRegra = resolverCaladoPlanejamento(semTrechos, 11.0, ref, semPrevisao, undefined, [regraTodos]);
+  ok(comRegra.calado_efetivo_m < base.calado_efetivo_m && quase(comRegra.calado_efetivo_m, 11.0, 0.011),
+    `sem previsão, porto sem trechos: a regra vale como trecho único (${base.calado_efetivo_m} → ${comRegra.calado_efetivo_m} m)`);
+
+  // Regra com folga menor que a margem de segurança não afrouxa a margem
+  const p = PREMISSAS_DEFAULT;
+  const semRegra = resolverCaladoPlanejamento(PORTO_ITAJAI, 11.0, ref, p);
+  const frouxa = resolverCaladoPlanejamento(PORTO_ITAJAI, 11.0, ref, p, undefined, [{ ...RESTRICAO_ITAJAI_2026, folga_quilha_m: 0.3 }]);
+  ok(frouxa.calado_efetivo_m <= semRegra.calado_efetivo_m,
+    `regra de 0,30 m não aumenta o calado (${semRegra.calado_efetivo_m} → ${frouxa.calado_efetivo_m} m)`);
+  const pts = preverMareHarmonico(ITJ, new Date('2026-12-10T03:00:00Z'), 1, 30);
+  const s05 = caladoPossivelSerie(ITJ, pts, { trechos: TRECHOS_ITAJAI, restricoes: [] }, 0.5, 0.5);
+  const s03 = caladoPossivelSerie(ITJ, pts, { trechos: TRECHOS_ITAJAI, restricoes: [{ ...RESTRICAO_ITAJAI_2026, folga_quilha_m: 0.3 }] }, 0.5, 0.5);
+  ok(s03.every((x, i) => quase(x.calado_m, s05[i].calado_m)), 'na série horária, folga de 0,30 m = margem de 0,50 m');
 }
 
 console.log(falhas ? `\n${falhas} teste(s) falharam` : '\nTodos os testes passaram');

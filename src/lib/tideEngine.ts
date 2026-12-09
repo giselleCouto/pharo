@@ -224,7 +224,8 @@ export function calcularCaladoDisponivel(
 //                                                  − folga vigente(trecho, data)
 //                                                  − margem meteorológica ]
 //   folga vigente = a maior folga das regras em vigor naquela data (hora de Brasília)
-//                   que cobrem o trecho; sem regra, a margem de segurança global.
+//                   que cobrem o trecho, nunca menor que a margem de segurança global
+//                   (uma regra mais branda não afrouxa a margem); sem regra, a margem.
 //
 //   Sem trechos e sem regra para o porto, a conta é exatamente a de sempre
 //   (profundidade única do catálogo + maré − margem de segurança − margem met.).
@@ -297,7 +298,8 @@ export function resolverAcessoNaData(
   const vigentes = restricoesVigentes(portoId, acesso?.restricoes, data);
   const parcelas = trechos.map(t => {
     const cobrem = vigentes.filter(r => !r.trechos?.length || r.trechos.includes(t.id) || t.id === 'porto');
-    const folga = cobrem.length ? Math.max(...cobrem.map(r => r.folga_quilha_m)) : margemSeg;
+    // A regra só aperta: folga menor que a margem de segurança das premissas não a afrouxa.
+    const folga = cobrem.length ? Math.max(margemSeg, ...cobrem.map(r => r.folga_quilha_m)) : margemSeg;
     return {
       trecho_id: t.id,
       trecho_nome: t.nome,
