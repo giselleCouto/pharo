@@ -173,26 +173,21 @@ function calcularCaladoPlanejamento(
     previsoes,
     margemTotal
   );
-  // Sem previsão de maré, com trechos ou regra cadastrados: o calado não passa do
-  // trecho mais raso com maré zero (zero hidrográfico) menos a folga vigente e a
-  // margem met. Porto sem trechos = um trecho único com a profundidade do canal.
+  // Sem previsão de maré, com trechos ou regra cadastrados:
+  //  - porto com trechos: o calado não passa do trecho mais raso com maré zero (zero
+  //    hidrográfico) menos a folga vigente e a margem met., com ou sem regra;
+  //  - porto sem trechos: a base é a mesma de quando não há regra (calado do porto
+  //    menos as margens) e a regra só tira o que a folga passa da margem de segurança.
+  // Assim uma regra que não aperta (folga ≤ margem de segurança) não muda o calado:
+  // só os trechos cadastrados trocam a base da conta, nunca a existência da regra.
   if (acesso && temAcessoRestrito(porto.id, acesso)) {
     const margemSeg = premissas.margem_seguranca_mare_m ?? 0.5;
     const margemMet = premissas.margem_meteorologica_m ?? 0.5;
     const data = dataLocalBrasilia(instanteRef(dataRefIso).getTime());
-    let limite: number;
-    if (porto.trechos?.length || porto.profundidade_canal_m != null) {
-      const trechos = porto.trechos?.length
-        ? porto.trechos
-        : [{ id: 'porto', nome: 'Acesso', profundidade_m: porto.profundidade_canal_m! }];
-      const a = resolverAcessoNaData(porto.id, data, { ...acesso, trechos }, margemSeg, margemMet);
-      limite = Math.min(...a.parcelas.map((p) => p.base_m));
-    } else {
-      // Sem profundidade conhecida: o calado de catálogo perde a folga que passar da margem.
-      const a = resolverAcessoNaData(porto.id, data, acesso, margemSeg, margemMet);
-      const extra = Math.max(0, ...a.parcelas.map((p) => p.folga_m - margemSeg));
-      limite = r.calado_efetivo_m - extra;
-    }
+    const a = resolverAcessoNaData(porto.id, data, acesso, margemSeg, margemMet);
+    const limite = porto.trechos?.length
+      ? Math.min(...a.parcelas.map((p) => p.base_m))
+      : r.calado_efetivo_m - Math.max(0, ...a.parcelas.map((p) => p.folga_m - margemSeg));
     if (limite < r.calado_efetivo_m) return { ...r, calado_efetivo_m: Math.max(0, +limite.toFixed(2)) };
   }
   return r;
