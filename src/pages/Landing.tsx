@@ -27,7 +27,7 @@ function MiniGantt() {
     <div className="w-full bg-slate-900/80 rounded-xl border border-slate-700/50 p-4 overflow-hidden">
       <div className="flex items-center justify-between mb-3">
         <span className="text-xs font-semibold text-slate-300 font-mono uppercase tracking-wider flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5 text-blue-400" /> Cronograma — Cenário Otimista · Abril/2026
+          <Clock className="w-3.5 h-3.5 text-blue-400" /> Cronograma · Cenário Otimista · exemplo
         </span>
         <div className="flex gap-2">
           {[{ l: 'TC', c: '#3b82f6' }, { l: 'SPOT', c: '#f59e0b' }].map(x => (
@@ -81,14 +81,14 @@ function MiniGantt() {
       {/* Métricas */}
       <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-700/50">
         {[
-          { label: 'Custo Total', value: 'USD 284K', delta: '−18%', ok: true },
-          { label: 'Ocupação Média', value: '87,4%', delta: '+12%', ok: true },
-          { label: 'Emissão CO₂', value: '1.240t', delta: '−22%', ok: true },
+          { label: 'Custo Total', value: 'USD 284K', delta: '', ok: true },
+          { label: 'Ocupação Média', value: '87,4%', delta: '', ok: true },
+          { label: 'Emissão CO₂', value: '1.240t', delta: '', ok: true },
         ].map(m => (
           <div key={m.label} className="text-center">
             <div className="text-[10px] text-slate-500 font-mono">{m.label}</div>
             <div className="text-sm font-bold text-slate-200 font-mono">{m.value}</div>
-            <div className={cn('text-[10px] font-mono', m.ok ? 'text-emerald-400' : 'text-red-400')}>{m.delta}</div>
+            {m.delta && <div className={cn('text-[10px] font-mono', m.ok ? 'text-emerald-400' : 'text-red-400')}>{m.delta}</div>}
           </div>
         ))}
       </div>
@@ -271,7 +271,7 @@ export default function LandingPage() {
           <div className="space-y-6">
             <div className="flex items-center gap-2">
               <Badge className="bg-blue-500/20 text-blue-400 border border-blue-500/30 gap-1.5 px-3 py-1">
-                <Activity className="w-3 h-3" /> v3.3 · Produção
+                <Activity className="w-3 h-3" /> v3.3 · Aberto a pilotos
               </Badge>
               <Badge className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 gap-1.5 px-3 py-1">
                 <Shield className="w-3 h-3" /> Multitenant
@@ -279,23 +279,23 @@ export default function LandingPage() {
             </div>
 
             <h1 className="text-4xl lg:text-5xl xl:text-6xl font-black leading-tight">
-              Reduza até{' '}
+              Planeje a cabotagem com{' '}
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-400">
-                23% do custo
+                a maré e o calado
               </span>{' '}
-              de combustível na cabotagem
+              dentro do plano
             </h1>
 
             <p className="text-lg text-slate-300 leading-relaxed max-w-lg">
-              Algoritmo Inteligente com <strong className="text-white">4 cenários simultâneos</strong> — Otimista, Base, Conservador e
-              Custo Mínimo. Compatível com <strong className="text-white">AWS S3, Azure Blob, GCP Storage e Oracle OCI</strong>.
-              Heurística Pharos v3.3 com fracionamento de demandas e rotação de frota TC.
+              <strong className="text-white">Quatro cenários comparáveis</strong> em cada execução: Otimista, Base, Conservador e
+              Custo Mínimo. A maré vem das <strong className="text-white">constantes oficiais da Marinha (DHN)</strong> e cada
+              chegada é conferida contra o calado do porto. Rota costeira por waypoints, com exportação RTZ para o ECDIS.
             </p>
 
             {/* Stats rápidas */}
             <div className="grid grid-cols-3 gap-4 py-2">
               {[
-                { val: 'até 23%', label: 'economia de combustível', icon: Fuel, cor: '#34d399' },
+                { val: '10', label: 'portos com maré oficial (DHN)', icon: Waves, cor: '#34d399' },
                 { val: '4×', label: 'cenários/execução', icon: Zap, cor: '#60a5fa' },
                 { val: '∞', label: 'portos por viagem', icon: Globe, cor: '#c084fc' },
               ].map(s => (
@@ -332,24 +332,27 @@ export default function LandingPage() {
       </section>
 
       {/* ══════════════════════════════════════════════════════
-          BANNER IMPACTO — Métricas reais
+          BANNER: estudo do Porto do Itaqui (dados públicos)
       ══════════════════════════════════════════════════════ */}
-      <section className="border-y border-slate-800/50 bg-slate-900/30 backdrop-blur">
+      <section id="resultados" className="border-y border-slate-800/50 bg-slate-900/30 backdrop-blur">
         <div className="max-w-7xl mx-auto px-6 py-10 grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
           {[
-            { val: 'R$ 280K', label: 'economia média/mês por operador', sub: 'vs planejamento manual', icon: DollarSign, cor: '#34d399' },
-            { val: '87%', label: 'ocupação média de carga', sub: 'acima dos 60% do mercado', icon: Package, cor: '#60a5fa' },
-            { val: '22%', label: 'redução de emissão CO₂', sub: 'por otimização de rota', icon: Wind, cor: '#a78bfa' },
-            { val: '<2min', label: 'tempo para 4 cenários', sub: 'vs dias no Excel', icon: Zap, cor: '#fbbf24' },
+            { val: '13.400', label: 'atracações analisadas', sub: 'Porto do Itaqui, ANTAQ 2018–2024', icon: Navigation, cor: '#60a5fa' },
+            { val: '~346', label: 'navios-dia por ano', sub: 'de espera imposta só pela maré', icon: Clock, cor: '#34d399' },
+            { val: '~US$ 5 mi', label: 'por ano em tempo de navio', sub: 'faixa de US$ 3,5 a 8,7 mi', icon: DollarSign, cor: '#a78bfa' },
+            { val: '4', label: 'cenários por execução', sub: 'comparáveis lado a lado', icon: Zap, cor: '#fbbf24' },
           ].map(m => (
             <div key={m.val} className="space-y-1">
               <m.icon className="w-6 h-6 mx-auto" style={{ color: m.cor }} />
-              <div className="text-3xl font-black font-mono" style={{ color: m.cor }}>{m.val}</div>
+              <div className="text-2xl md:text-3xl font-black font-mono whitespace-nowrap" style={{ color: m.cor }}>{m.val}</div>
               <div className="text-sm text-slate-200 font-medium">{m.label}</div>
               <div className="text-xs text-slate-500">{m.sub}</div>
             </div>
           ))}
         </div>
+        <p className="max-w-7xl mx-auto px-6 pb-8 -mt-2 text-center text-xs text-slate-500">
+          Estudo da NOKAHI com dados abertos da ANTAQ e a tábua de marés da Marinha. Os valores são pisos: contam só a espera que a maré impõe.
+        </p>
       </section>
 
       {/* ══════════════════════════════════════════════════════
@@ -380,7 +383,7 @@ export default function LandingPage() {
               icon: Fuel,
               cor: '#34d399',
               titulo: 'Otimização de Combustível (Bunker)',
-              desc: 'Cálculo dinâmico de consumo de bunker por velocidade (ECO, NORMAL, RAPIDO) e tipo de navio. Redução de até 23% pelo agrupamento inteligente de demandas e sequenciamento de rotas.',
+              desc: 'Cálculo dinâmico de consumo de bunker por velocidade (ECO, NORMAL, RÁPIDO) e tipo de navio. O agrupamento de demandas e o sequenciamento de rotas mostram quanto combustível cada cenário consome.',
               tags: ['Bunker dinâmico', 'Eco-speed', 'CO₂'],
             },
             {
@@ -474,27 +477,21 @@ export default function LandingPage() {
             <p className="text-slate-300 leading-relaxed">
               O algoritmo considera o consumo específico de cada navio nas velocidades ECO, NORMAL e RÁPIDO.
               Ao consolidar múltiplos portos em uma única viagem e ajustar a velocidade de cruzeiro,
-              reduzimos o bunker consumido por tonelada transportada.
+              o plano mostra o bunker consumido por tonelada transportada em cada cenário.
             </p>
-            <div className="space-y-3">
+            <ul className="space-y-3">
               {[
-                { label: 'Agrupamento inteligente de demandas por rota', pct: 92 },
-                { label: 'Ajuste de velocidade por trecho (ECO vs NORMAL)', pct: 78 },
-                { label: 'Eliminação de viagens desnecessárias', pct: 85 },
-                { label: 'Otimização de calado e ocupação de carga', pct: 87 },
-              ].map(({ label, pct }) => (
-                <div key={label} className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-slate-300">{label}</span>
-                    <span className="text-emerald-400 font-mono font-bold">{pct}%</span>
-                  </div>
-                  <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                    <div className="h-full bg-gradient-to-r from-emerald-600 to-emerald-400 rounded-full"
-                      style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
+                'Agrupamento de demandas por rota',
+                'Ajuste de velocidade por trecho (ECO ou NORMAL)',
+                'Menos viagens com pouca carga',
+                'Calado e ocupação de carga conferidos em cada porto',
+              ].map(label => (
+                <li key={label} className="flex items-center gap-2 text-sm text-slate-300">
+                  <CheckCircle className="w-4 h-4 shrink-0 text-emerald-400" />
+                  {label}
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
 
           <div className="space-y-4">
@@ -502,14 +499,13 @@ export default function LandingPage() {
             <div className="rounded-2xl border border-emerald-500/20 bg-slate-900/60 p-6">
               <div className="flex items-center gap-2 mb-5">
                 <TrendingDown className="w-5 h-5 text-emerald-400" />
-                <span className="font-semibold text-white">Comparativo mensal — exemplo real</span>
+                <span className="font-semibold text-white">Comparativo entre cenários · exemplo ilustrativo</span>
               </div>
               <div className="space-y-4">
                 {[
-                  { label: 'Planejamento manual (Excel)', custo: 380000, cor: '#ef4444', pct: 100 },
-                  { label: 'Cenário Conservador', custo: 320000, cor: '#f59e0b', pct: 84 },
-                  { label: 'Cenário Base', custo: 298000, cor: '#3b82f6', pct: 78 },
-                  { label: 'Cenário Otimista', custo: 284000, cor: '#34d399', pct: 75 },
+                  { label: 'Cenário Conservador', custo: 320000, cor: '#f59e0b', pct: 100 },
+                  { label: 'Cenário Base', custo: 298000, cor: '#3b82f6', pct: 93 },
+                  { label: 'Cenário Otimista', custo: 284000, cor: '#34d399', pct: 89 },
                 ].map(({ label, custo, cor, pct }) => (
                   <div key={label} className="space-y-1">
                     <div className="flex justify-between text-sm">
@@ -525,10 +521,9 @@ export default function LandingPage() {
                   </div>
                 ))}
               </div>
-              <div className="mt-4 pt-4 border-t border-slate-700/50 flex justify-between items-center">
-                <span className="text-sm text-slate-400">Economia com Cenário Otimista:</span>
-                <span className="text-xl font-black text-emerald-400 font-mono">USD 96K/mês</span>
-              </div>
+              <p className="mt-4 pt-4 border-t border-slate-700/50 text-xs text-slate-400">
+                Dados fictícios, só para mostrar a comparação. Os números de cada operação saem do piloto, com os dados dela.
+              </p>
             </div>
 
             {/* CO2 */}
@@ -537,9 +532,9 @@ export default function LandingPage() {
                 <Wind className="w-6 h-6 text-blue-400" />
               </div>
               <div>
-                <div className="text-lg font-bold text-white">22% menos CO₂</div>
-                <div className="text-sm text-slate-400">por tonelada·milha náutica transportada</div>
-                <div className="text-xs text-blue-300/70 mt-0.5">Contribuição ambiental direta da otimização de rota</div>
+                <div className="text-lg font-bold text-white">1.100 a 2.200 t de CO₂ por ano</div>
+                <div className="text-sm text-slate-400">de navios fundeados esperando a maré no Itaqui</div>
+                <div className="text-xs text-blue-300/70 mt-0.5">Estudo com dados públicos. Planejar com a maré ataca essa espera.</div>
               </div>
             </div>
           </div>
@@ -553,8 +548,8 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto px-6">
           <div className="text-center mb-12">
             <Badge variant="outline" className="border-purple-500/30 text-purple-400 mb-4">Tecnologia</Badge>
-            <h2 className="text-3xl font-bold text-white">Stack de produção</h2>
-            <p className="text-slate-400 mt-2">Tecnologia validada em ambiente real. Modelo adaptável sob demanda.</p>
+            <h2 className="text-3xl font-bold text-white">Stack do PHAROS</h2>
+            <p className="text-slate-400 mt-2">Maré calculada com as constantes oficiais da Marinha (DHN). Modelo adaptável sob demanda.</p>
           </div>
 
           {/* ─── Bloco Multi-Cloud ─────────────────────────────────── */}

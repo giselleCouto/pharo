@@ -151,13 +151,13 @@ export default function AuthPage() {
             </h2>
             <p className="text-blue-200/70 mt-3 text-sm leading-relaxed">
               Algoritmo Inteligente multiparamétrico com 4 cenários simultâneos.
-              Integração com qualquer cloud (AWS, Azure, GCP, Oracle). Heurística Pharos v3.3 de produção.
+              Integração com qualquer cloud (AWS, Azure, GCP, Oracle). Heurística Pharos v3.3.
             </p>
           </div>
 
           <div className="space-y-3">
             {[
-              { val: 'até 23%', desc: 'redução de custo de combustível' },
+              { val: '10', desc: 'portos com maré oficial da Marinha (DHN)' },
               { val: '4×', desc: 'cenários otimizados em paralelo' },
               { val: '∞', desc: 'portos e navios no Enterprise' },
               { val: '100%', desc: 'isolamento de dados por empresa' },
